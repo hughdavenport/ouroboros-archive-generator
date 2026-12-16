@@ -82,6 +82,28 @@ block, and block CRCs are mandatory.
 
 ## Extracting each layer
 
+To walk a whole chain automatically, run `ouroboros-walk`:
+
+```sh
+uv run ouroboros-walk out/ouroboros.zip
+```
+
+It extracts each layer in a fresh temporary directory, using the commands below, and prints
+every command with that tool's output. It stops when a file with the starting name comes back,
+then compares the bytes. It exits 0 if they match and 1 otherwise, including when a step fails.
+
+The walker is safe to point at files you didn't make:
+- tools run without a shell;
+- file names are passed as `./name`, so a name starting with `-` can't pass for an option;
+- each step must produce exactly one regular file, so symlinks and multi-file archives stop the
+  walk;
+- each step has a 60-second timeout and a 64 MiB size limit, and the walk gives up after 64 steps
+  (`--max-steps`).
+
+The extractors themselves still parse untrusted input, so their own bugs are not covered.
+
+For walking by hand:
+
 Each command extracts into the current directory and prints the name of the file it wrote,
 or names it in the command itself. The tests run the same tools, quietly. The last column is the
 Ubuntu package.

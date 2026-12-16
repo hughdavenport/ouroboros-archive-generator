@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 ouroboros-archive-generator = "ouroboros_archive_generator.__main__:main"
+ouroboros-walk = "ouroboros_archive_generator.walk:main"
 
 [dependency-groups]
 dev = [
