@@ -1,7 +1,7 @@
 [project]
 name = "ouroboros-archive-generator"
 version = "0.2.0"
-description = "Build an ouroboros.zip that unpacks through up to twenty-one archive formats back to itself, byte for byte"
+description = "Build an ouroboros.zip that unpacks through up to twenty-four archive formats back to itself, byte for byte"
 requires-python = "==3.13.9"
 dependencies = []
 

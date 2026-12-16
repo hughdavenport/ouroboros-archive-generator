@@ -324,3 +324,36 @@ def fat_image(name: str, data: bytes) -> bytes:
     root = (lfn + entry).ljust(_SECTOR, b"\x00")
     body = data.ljust(clusters * _SECTOR, b"\x00")
     return bytes(boot) + fat + fat + root + body
+
+
+_T64_HEADER = 64
+_T64_ENTRY = 32
+_C64_PRG = 0x82
+
+
+def _petscii_name(name: str, limit: int) -> bytes:
+    """A C64 file name: ASCII letters as unshifted PETSCII, which a C64 shows as capitals."""
+    if not name.isascii() or not 0 < len(name) <= limit:
+        raise ValueError(f"{name!r} is not a C64 file name of 1 to {limit} ASCII characters")
+    return name.upper().encode("ascii")
+
+
+def t64_tape(name: str, data: bytes) -> bytes:
+    """A C64 T64 tape image holding ``data`` as one PRG file. T64 has no checksums.
+
+    A PRG file starts with its two-byte load address, which T64 keeps in the directory entry, so
+    only ``data[2:]`` is stored. The entry's end address is 16 bits, which limits the length.
+    """
+    raw = _petscii_name(name, 16)
+    if len(data) < 2:
+        raise ValueError("a PRG file starts with a two-byte load address")
+    body = data[2:]
+    if len(body) > 0xFFFF:
+        raise ValueError(f"T64 holds at most {0xFFFF + 2} bytes in a file")
+    start = struct.unpack("<H", data[:2])[0]
+    header = b"C64S tape image file".ljust(32, b"\x00") + struct.pack("<HHHH", 0x0101, 1, 1, 0)
+    header += b"OUROBOROS".ljust(24, b" ")
+    entry = struct.pack(
+        "<BBHHHII", 1, _C64_PRG, start, (start + len(body)) & 0xFFFF, 0, _T64_HEADER + _T64_ENTRY, 0
+    )
+    return header + entry + raw.ljust(16, b" ") + body

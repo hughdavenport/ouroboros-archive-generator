@@ -29,7 +29,9 @@ STEP_TIMEOUT = 60  # seconds
 @dataclass(frozen=True)
 class _Tool:
     package: str
-    argv: Callable[[str], list[str]]  # input name -> argv; each tool names its own output
+    argv: Callable[[str], list[str]]  # input name -> argv
+    # A suffix the tool adds to the name it extracts, which the walk takes off again.
+    added_suffix: str | None = None
 
 
 _TOOLS: dict[str, _Tool] = {
@@ -42,6 +44,7 @@ _TOOLS: dict[str, _Tool] = {
     "cpio": _Tool("cpio", lambda i: ["cpio", "-i", "-v", "-F", i]),
     "lz4": _Tool("lz4", lambda i: ["lz4", "-d", "-m", "-v", i]),
     "br": _Tool("brotli", lambda i: ["brotli", "-d", "-v", i]),
+    "lzfse": _Tool("lzfse", lambda i: ["lzfse", "-decode", "-v", "-i", i, "-o", i.removesuffix(".lzfse")]),
     "a": _Tool("binutils", lambda i: ["ar", "xv", i]),
     "lzo": _Tool("lzop", lambda i: ["lzop", "-d", "-v", i]),
     "deb": _Tool("dpkg", lambda i: ["dpkg-deb", "-X", i, "."]),
@@ -52,6 +55,8 @@ _TOOLS: dict[str, _Tool] = {
     "ext2": _Tool("7zip", lambda i: ["7z", "x", "-bb1", i]),
     "pdf": _Tool("poppler-utils", lambda i: ["pdfdetach", "-saveall", i]),
     "squashfs": _Tool("squashfs-tools", lambda i: ["unsquashfs", "-no-progress", i]),
+    "erofs": _Tool("erofs-utils", lambda i: ["fsck.erofs", "-d7", "--extract=.", i]),
+    "t64": _Tool("cbmconvert", lambda i: ["cbmconvert", "-v2", "-t", i], added_suffix=".prg"),
     "img": _Tool("mtools", lambda i: ["mcopy", "-v", "-i", i, "::*", "."]),
     "zoo": _Tool("unar", lambda i: ["unar", "-D", i]),
     "arc": _Tool("arc", lambda i: ["arc", "x", i]),  # not unar: it can mistake ARC for ARJ
@@ -99,6 +104,12 @@ def _extract(path: Path, workdir: Path, out: TextIO) -> Path:
     result = made[0]
     if result.is_symlink() or not result.is_file():
         raise _StepError(f"{result.name} is not a regular file")
+    if tool.added_suffix and result.name.endswith(tool.added_suffix) and result.name != tool.added_suffix:
+        renamed = result.with_name(result.name.removesuffix(tool.added_suffix))
+        if renamed.exists():
+            raise _StepError(f"{renamed.name} already exists")
+        result = result.rename(renamed)
+        print(f"  renamed to {renamed.name}: {argv[0]} adds {tool.added_suffix} to what it extracts", file=out)
     if result.stat().st_size > MAX_FILE_SIZE:
         raise _StepError(f"{result.name} is over {MAX_FILE_SIZE >> 20} MiB; not a cycle")
     return result

@@ -108,3 +108,11 @@ def brotli_stored(data: bytes, keep: Span | None = None) -> bytes:
         lead = []
     out += _pack_bits([*lead, (1, 1), (1, 1)])  # ISLAST 1, ISLASTEMPTY 1
     return bytes(out)
+
+
+def lzfse_raw(data: bytes) -> bytes:
+    """An lzfse stream holding ``data`` as one raw (uncompressed) block. lzfse has no checksum."""
+    if len(data) >= 1 << 32:
+        raise ValueError("an lzfse raw block holds less than 4 GiB")
+    raw = b"bvx-" + struct.pack("<I", len(data)) + data if data else b""
+    return raw + b"bvx$"

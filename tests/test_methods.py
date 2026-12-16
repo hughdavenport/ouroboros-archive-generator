@@ -37,7 +37,14 @@ def test_round_trips_through_real_extractor(name: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", sorted(METHODS))
 def test_payload_is_stored_verbatim_once(name: str) -> None:
-    assert _write(name).count(PAYLOAD) == 1
+    # A method that can't hold ouroboros.zip keeps the payload's first two bytes elsewhere.
+    stored = PAYLOAD if METHODS[name].holds_zip else PAYLOAD[2:]
+    assert _write(name).count(stored) == 1
+
+
+def test_deb_adds_little_around_its_payload() -> None:
+    # ouroboros.zip carries a copy of every layer's headers, and CAB can't hold a zip over 32 KiB
+    assert len(_write("deb")) - len(PAYLOAD) < 4096
 
 
 @pytest.mark.parametrize("name", sorted(METHODS))
@@ -91,7 +98,8 @@ def test_ar_handles_member_names_longer_than_fifteen_characters(tmp_path: Path) 
 
 @pytest.mark.parametrize("name", sorted(METHODS))
 def test_empty_and_large_payloads(name: str, tmp_path: Path) -> None:
-    for i, payload in enumerate((b"x", bytes(range(256)) * 90)):
+    smallest = b"x" if METHODS[name].holds_zip else b"xy"  # a C64 file starts with its load address
+    for i, payload in enumerate((smallest, bytes(range(256)) * 90)):
         d = tmp_path / str(i)
         d.mkdir()
         assert _extract_blob(name, _write(name, payload=payload), d).read_bytes() == payload
@@ -121,7 +129,7 @@ _BIG = bytes((i * 31 + 7) % 251 for i in range(140_000))
 
 
 @pytest.mark.parametrize("span", [(30_000, 40_000), (60_000, 70_000), (125_000, 135_000)])
-@pytest.mark.parametrize("name", sorted(METHODS))
+@pytest.mark.parametrize("name", sorted(set(METHODS) - {"t64"}))  # a T64 file holds at most 64 KiB
 def test_kept_span_is_never_split_by_a_block_boundary(name: str, span: tuple[int, int]) -> None:
     m = METHODS[name]
     blob = m.write(INNER, _BIG, m.checksums(_BIG), 0, keep=span)

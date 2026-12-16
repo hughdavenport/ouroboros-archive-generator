@@ -66,14 +66,27 @@ def test_builds_when_a_block_boundary_would_cut_the_zip(seed: int) -> None:
 
 # CRC-16/ARC's polynomial has x + 1 as a factor, so the parity of ARC's CRC is the parity of the
 # data it covers. Every byte at or inside the arc layer shows up there twice (itself, and as a
-# literal in the quine), so when no layer outside arc has a checksum, that parity is fixed, and
-# wrong for about half those orders. These two orders need ARC's timestamp to take up the bit.
-@pytest.mark.parametrize("seed", [10, 28])
-def test_builds_when_arc_crc_parity_is_fixed(seed: int) -> None:
-    cycle = build(choose_order(seed=seed))
-    assert len(cycle.files) == len(choose_order(seed=seed)) + 1
+# literal in the quine), so in some orders nothing the solver controls can change that parity,
+# and it comes out wrong. These two orders need ARC's timestamp to take up the bit.
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("lz4", "tar", "ext2", "gz", "arj", "erofs", "br", "lzo", "squashfs", "zoo", "arc", "ar", "lha",
+         "lzfse", "zst", "deb", "xz", "fat", "cpio", "rar", "cab", "t64", "7z", "pdf"),
+        ("cab", "fat", "zst", "cpio", "squashfs", "lha", "lzfse", "zoo", "lzo", "ar", "erofs", "rar", "t64",
+         "arj", "gz", "lz4", "xz", "br", "tar", "deb", "pdf", "arc", "7z", "ext2"),
+    ],
+)  # fmt: skip
+def test_builds_when_arc_crc_parity_is_fixed(order: tuple[str, ...]) -> None:
+    cycle = build(order)
+    assert len(cycle.files) == len(order) + 1
     arc = dict(cycle.files)["ouroboros.arc"]
     assert arc[21:23] == struct.pack("<H", DOS_TIME + 1)  # two seconds past midnight
+
+
+def test_every_method_together_fits_in_one_cab_block() -> None:
+    # CAB stores at most 32 KiB in a data block, and ouroboros.zip can't be split across two
+    assert len(build(CANONICAL_ORDER).zip) < 32768
 
 
 def test_arc_timestamp_stays_at_midnight_when_parity_allows() -> None:

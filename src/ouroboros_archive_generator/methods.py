@@ -29,16 +29,25 @@ from ouroboros_archive_generator.retro import (
     fat_image,
     lha_level2,
     rar5_archive,
+    t64_tape,
     zoo_archive,
 )
 from ouroboros_archive_generator.streams import (
     SKIPPABLE_MIN_PADDING,
     brotli_stored,
     lz4_uncompressed,
+    lzfse_raw,
     lzop_stored,
     zstd_raw,
 )
-from ouroboros_archive_generator.unix import ar_archive, cpio_newc, deb_package, ext2_image, squashfs_image
+from ouroboros_archive_generator.unix import (
+    ar_archive,
+    cpio_newc,
+    deb_package,
+    erofs_image,
+    ext2_image,
+    squashfs_image,
+)
 
 BASE_NAME = "ouroboros"
 ZIP_NAME = f"{BASE_NAME}.zip"
@@ -64,6 +73,9 @@ class Method:
     # Bits the writer takes after the checksum fields, as one more field, that may hold any value.
     # The cycle builder sets them only when the checksums have no solution without them.
     free_bits: int = 0
+    # False for a format that doesn't store all of its payload verbatim, so that ouroboros.zip
+    # must sit at least one layer further in.
+    holds_zip: bool = True
 
     def file_name(self, inner: str) -> str:
         return f"{inner}.{self.ext}" if self.stream else f"{BASE_NAME}.{self.ext}"
@@ -107,9 +119,11 @@ _ALL = [
     Method("ar", "a", False, lambda m, p, f, pad, keep: ar_archive([(m, p)])),
     Method("lzo", "lzo", True, lambda m, p, f, pad, keep: lzop_stored(m, p, keep)),
     Method("br", "br", True, lambda m, p, f, pad, keep: brotli_stored(p, keep)),
+    Method("lzfse", "lzfse", True, lambda m, p, f, pad, keep: lzfse_raw(p)),
     Method("deb", "deb", False, lambda m, p, f, pad, keep: deb_package(m, p)),
     Method("ext2", "ext2", False, lambda m, p, f, pad, keep: ext2_image(m, p)),
     Method("squashfs", "squashfs", False, lambda m, p, f, pad, keep: squashfs_image(m, p)),
+    Method("erofs", "erofs", False, lambda m, p, f, pad, keep: erofs_image(m, p)),
     Method("lha", "lzh", False, lambda m, p, f, pad, keep: lha_level2(m, p, f[0]), (16,), _crc16),
     Method("arj", "arj", False, lambda m, p, f, pad, keep: arj_archive(f"{BASE_NAME}.arj", m, p, f[0]),
            (32,), _crc32),
@@ -118,6 +132,9 @@ _ALL = [
     Method("cab", "cab", False, lambda m, p, f, pad, keep: cab_stored(m, p, pad, keep),
            min_padding=CAB_MIN_PADDING),
     Method("fat", "img", False, lambda m, p, f, pad, keep: fat_image(m, p)),
+    # A PRG file's first two bytes are its load address, which T64 keeps in the directory entry.
+    Method("t64", "t64", False, lambda m, p, f, pad, keep: t64_tape(m, p), max_member_name=16,
+           holds_zip=False),
     Method("zoo", "zoo", False, lambda m, p, f, pad, keep: zoo_archive(m, p, f[0]), (16,), _crc16),
 ]  # fmt: skip
 
@@ -131,9 +148,12 @@ PROFILES: dict[str, frozenset[str]] = {
     # What most people meet: tarballs, 7-Zip and RAR downloads, and PDFs.
     "common": frozenset({"gz", "xz", "tar", "zst", "7z", "rar", "pdf"}),
     # Linux packaging, distro tooling and filesystem images.
-    "unix": frozenset({"gz", "xz", "tar", "zst", "lz4", "lzo", "br", "cpio", "ar", "deb", "ext2", "squashfs"}),
-    # The BBS and shareware era, and the floppy disk. ar (1971) gives ARC a short enough name to wrap.
-    "retro": frozenset({"lha", "arj", "zoo", "arc", "cab", "fat", "ar"}),
+    "unix": frozenset(
+        {"gz", "xz", "tar", "zst", "lz4", "lzo", "br", "cpio", "ar", "deb", "ext2", "squashfs", "erofs"}
+    ),
+    # The BBS and shareware era, the floppy disk and the C64 tape. ar (1971) gives ARC a short
+    # enough name to wrap.
+    "retro": frozenset({"lha", "arj", "zoo", "arc", "cab", "fat", "ar", "t64"}),
 }
 
 
@@ -153,13 +173,29 @@ def _check_known(names: Iterable[str]) -> None:
         raise ValueError(f"unknown method(s): {', '.join(unknown)}; known: {', '.join(CANONICAL_ORDER)}")
 
 
-def _fits(order: tuple[str, ...]) -> bool:
+def _fits_at(order: tuple[str, ...], name: str) -> bool:
+    """Whether the method ``name`` can hold the file it wraps in ``order``."""
+    i = order.index(name)
     names = chain_names(order)
-    for i, name in enumerate(order):
-        limit = METHODS[name].max_member_name
-        if limit is not None and len(names[i + 2] if i + 2 < len(names) else ZIP_NAME) > limit:
-            return False
-    return True
+    member = names[i + 2] if i + 2 < len(names) else ZIP_NAME
+    method = METHODS[name]
+    if member == ZIP_NAME and i == len(order) - 1 and not method.holds_zip:
+        return False
+    return method.max_member_name is None or len(member) <= method.max_member_name
+
+
+def _fits(order: tuple[str, ...]) -> bool:
+    return all(_fits_at(order, name) for name in order)
+
+
+def _limits(name: str) -> str:
+    method = METHODS[name]
+    limits = []
+    if method.max_member_name is not None:
+        limits.append(f"holds names of at most {method.max_member_name} characters")
+    if not method.holds_zip:
+        limits.append(f"can't hold {ZIP_NAME} itself")
+    return f"{name} {' and '.join(limits)}"
 
 
 def _short_name_wrappers(chosen: set[str]) -> list[str]:
@@ -168,14 +204,22 @@ def _short_name_wrappers(chosen: set[str]) -> list[str]:
     return [n for n in CANONICAL_ORDER if n in chosen and len(METHODS[n].file_name(ZIP_NAME)) <= limit]
 
 
-def _with_arc_placed(order: tuple[str, ...]) -> tuple[str, ...]:
-    """``order``, with arc moved straight before the first method whose output name it can hold."""
-    if "arc" not in order or _fits(order):
-        return order
-    rest = [n for n in order if n != "arc"]
-    wrapped = next(n for n in rest if n in _short_name_wrappers(set(order)))
-    at = rest.index(wrapped)
-    return (*rest[:at], "arc", *rest[at:])
+def _with_limits_met(order: tuple[str, ...]) -> tuple[str, ...]:
+    """``order``, with each method whose limits it breaks moved to the first place that meets them.
+
+    arc, for one, moves straight before the first method whose output name it can hold.
+    """
+    placed: list[str] = []
+    for name in (n for n in order if METHODS[n].max_member_name is not None or not METHODS[n].holds_zip):
+        if not _fits_at(order, name):
+            rest = tuple(n for n in order if n != name)
+            for at in range(len(rest) + 1):
+                candidate = (*rest[:at], name, *rest[at:])
+                if all(_fits_at(candidate, n) for n in (*placed, name)):
+                    order = candidate
+                    break
+        placed.append(name)
+    return order
 
 
 def _with_host_first(order: tuple[str, ...]) -> tuple[str, ...]:
@@ -193,8 +237,9 @@ def choose_order(enabled: Iterable[str] | None = None, seed: int | None = None) 
     """The methods to chain, in order. Without a seed, canonical order; with one, a shuffle.
 
     A shuffled order starts with a method that can hold padding (when one is enabled), which the
-    cycle builder needs to close the loop on sizes. Either way, arc directly wraps a file with a
-    name of at most 12 characters: ouroboros.7z or ouroboros.a.
+    cycle builder needs to close the loop on sizes. Either way, every method can hold the file it
+    wraps: arc directly wraps a file with a name of at most 12 characters (ouroboros.7z or
+    ouroboros.a), and t64 never holds ouroboros.zip itself.
     """
     chosen = set(CANONICAL_ORDER if enabled is None else enabled)
     _check_known(chosen)
@@ -204,7 +249,12 @@ def choose_order(enabled: Iterable[str] | None = None, seed: int | None = None) 
             f"arc stores member names of at most {METHODS['arc'].max_member_name} characters, so it "
             f"must wrap {' or '.join(short)}: enable 7z or ar, or disable arc"
         )
-    order = _with_arc_placed(tuple(name for name in CANONICAL_ORDER if name in chosen))
+    order = _with_limits_met(tuple(name for name in CANONICAL_ORDER if name in chosen))
+    if not _fits(order):
+        raise ValueError(
+            f"no order of {', '.join(sorted(chosen))} meets every limit: "
+            + "; ".join(_limits(name) for name in order if not _fits_at(order, name))
+        )
     if seed is None:
         return _with_host_first(order)
     rng = random.Random(seed)
@@ -215,4 +265,4 @@ def choose_order(enabled: Iterable[str] | None = None, seed: int | None = None) 
         candidate = tuple(shuffled)
         if (not want_host or candidate[0] in PADDING_HOSTS) and _fits(candidate):
             return candidate
-    raise ValueError(f"no ordering of {sorted(chosen)} satisfies the name-length limits")
+    raise ValueError(f"no ordering of {sorted(chosen)} meets every limit")

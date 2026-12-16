@@ -1,8 +1,6 @@
 """Unix archive formats: cpio (newc), ar, Debian packages (ar around tar), and ext2 and squashfs images."""
 
-import io
 import struct
-import tarfile
 import zlib
 
 from ouroboros_archive_generator.formats import MTIME, check_padding, gzip_stored, tar_wrap
@@ -65,12 +63,8 @@ _CONTROL = (
 
 
 def _control_tar_gz() -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
-        info = tarfile.TarInfo("./control")
-        info.size, info.mtime, info.mode = len(_CONTROL), MTIME, 0o644
-        tf.addfile(info, io.BytesIO(_CONTROL))
-    tar = buf.getvalue()
+    # tar_wrap, not tarfile: tarfile pads to a 10 KiB record, and ouroboros.zip carries a copy of it
+    tar = tar_wrap("./control", _CONTROL)
     return gzip_stored(tar, zlib.crc32(tar))
 
 
@@ -320,3 +314,81 @@ def squashfs_image(name: str, data: bytes) -> bytes:
         _SQUASHFS_NONE,  # no export table
     )
     return superblock + data + inode_table + directory_table + ids + id_index
+
+
+_EROFS_BLOCK_BITS = 9
+_EROFS_BLOCK = 1 << _EROFS_BLOCK_BITS
+_EROFS_SUPERBLOCK_AT = 1024
+_EROFS_INODE = 32  # a compact inode; nids count 32-byte slots from the metadata start
+_EROFS_FLAT_PLAIN, _EROFS_FLAT_INLINE = 0, 2
+_EROFS_FT_REG_FILE, _EROFS_FT_DIR = 1, 2
+
+
+def _erofs_inode(layout: int, mode: int, links: int, size: int, blkaddr: int, ino: int) -> bytes:
+    return struct.pack("<HHHHIIIIHHI", layout << 1, 0, mode, links, size, 0, blkaddr, ino, 0, 0, 0)
+
+
+def erofs_image(name: str, data: bytes) -> bytes:
+    """An EROFS image with nothing compressed, no extended attributes and no checksums.
+
+    The superblock, both inodes and the root directory (stored inline after its inode) sit in the
+    first three 512-byte blocks; the file's data follows in contiguous blocks.
+    """
+    raw = name.encode("utf-8")
+    if not 0 < len(raw) <= 255 or b"/" in raw:
+        raise ValueError(f"{name!r} is not a valid EROFS file name")
+    first_data = 3
+    count = -(-len(data) // _EROFS_BLOCK)
+
+    root_nid = (_EROFS_SUPERBLOCK_AT + 128) // _EROFS_INODE  # the first slot past the superblock
+    entries = sorted(
+        [(b".", root_nid, _EROFS_FT_DIR), (b"..", root_nid, _EROFS_FT_DIR), (raw, 0, _EROFS_FT_REG_FILE)]
+    )
+    dir_at = (root_nid + 1) * _EROFS_INODE
+    dir_size = 12 * len(entries) + sum(len(entry[0]) for entry in entries)
+    file_nid = -(-(dir_at + dir_size) // _EROFS_INODE)
+    entries = [(n, file_nid if t == _EROFS_FT_REG_FILE else nid, t) for n, nid, t in entries]
+    if (file_nid + 1) * _EROFS_INODE > first_data * _EROFS_BLOCK:
+        raise ValueError("the metadata does not fit in front of the data")
+
+    dirents, names = bytearray(), bytearray()
+    for entry_name, nid, kind in entries:
+        dirents += struct.pack("<QHBB", nid, 12 * len(entries) + len(names), kind, 0)
+        names += entry_name
+    total = first_data + count
+    superblock = struct.pack(
+        "<IIIBBHQQIIII16s16sIHHHBBIQB23s",
+        0xE0F5E1E2,  # magic
+        0,  # checksum: unused, since the checksum feature is off
+        0,  # compatible features: none
+        _EROFS_BLOCK_BITS,
+        0,  # superblock extension slots
+        root_nid,
+        2,  # inodes
+        MTIME,  # build time, which compact inodes use as their time
+        0,
+        total,  # blocks
+        0,  # metadata starts at block 0, so nids are offsets / 32 from the image start
+        0,  # no shared extended attributes
+        bytes.fromhex("0b0b0b0b20260101a000e0f500000001"),  # uuid
+        b"ouroboros",  # volume name
+        0,  # incompatible features: none
+        0,  # compression algorithms: none
+        0,  # extra devices
+        0,
+        0,  # directory blocks are filesystem blocks
+        0,
+        0,
+        0,  # no packed inode
+        0,
+        b"",
+    )
+    image = bytearray(total * _EROFS_BLOCK)
+    image[_EROFS_SUPERBLOCK_AT : _EROFS_SUPERBLOCK_AT + len(superblock)] = superblock
+    root = _erofs_inode(_EROFS_FLAT_INLINE, 0o40755, 2, dir_size, 0, 1)
+    image[root_nid * _EROFS_INODE : dir_at] = root
+    image[dir_at : dir_at + dir_size] = bytes(dirents + names)
+    file_inode = _erofs_inode(_EROFS_FLAT_PLAIN, 0o100644, 1, len(data), first_data if data else 0, 2)
+    image[file_nid * _EROFS_INODE : (file_nid + 1) * _EROFS_INODE] = file_inode
+    image[first_data * _EROFS_BLOCK : first_data * _EROFS_BLOCK + len(data)] = data
+    return bytes(image)

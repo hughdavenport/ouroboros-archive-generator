@@ -1,6 +1,6 @@
 # ouroboros-archive-generator
 
-Builds an `ouroboros.zip` that passes through a chain of up to twenty-one other archive formats,
+Builds an `ouroboros.zip` that passes through a chain of up to twenty-four other archive formats,
 in random order, and comes back to itself byte for byte:
 
 ```
@@ -10,9 +10,9 @@ seed 6
 ouroboros.zip -> ouroboros.cpio -> ouroboros.cab -> ouroboros.zoo -> ouroboros.rar.zst.lz4 -> ... -> ouroboros.zip.lzo -> ouroboros.zip
 ```
 
-The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, br (brotli), deb, ext2 and squashfs
-(filesystem images), lha, arj, rar, pdf (a PDF with the next layer attached), cab, fat (a FAT12
-disk image), zoo and arc.
+The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, br (brotli), lzfse, deb, ext2, squashfs
+and erofs (filesystem images), lha, arj, rar, pdf (a PDF with the next layer attached), cab, fat
+(a FAT12 disk image), t64 (a Commodore 64 tape image), zoo and arc.
 zip is always first, because it carries the quine.
 
 ```sh
@@ -33,8 +33,8 @@ A profile picks the set of methods to chain. `--disable-<method>` flags apply on
 |---|---|---|
 | `all` (default) | every method | the full tour |
 | `common` | gz, xz, tar, zst, 7z, rar, pdf | what most people meet: tarballs, 7-Zip and RAR downloads, and PDFs |
-| `unix` | gz, xz, tar, zst, lz4, lzo, br, cpio, ar, deb, ext2, squashfs | Linux packaging, distro tooling and filesystem images |
-| `retro` | lha, arj, zoo, arc, cab, fat, ar | the BBS and shareware era, and the floppy disk; ar (1971) gives ARC a name short enough to hold |
+| `unix` | gz, xz, tar, zst, lz4, lzo, br, cpio, ar, deb, ext2, squashfs, erofs | Linux packaging, distro tooling and filesystem images |
+| `retro` | lha, arj, zoo, arc, cab, fat, t64, ar | the BBS and shareware era, the floppy disk and the C64 tape; ar (1971) gives ARC a name short enough to hold |
 
 The `common` chain extracts with tools most machines already have, or can get easily: unzip,
 tar, gzip, xz, zstd, 7-Zip, unrar and poppler's pdfdetach.
@@ -47,6 +47,11 @@ ARC stores member names of at most 12 characters (8.3 DOS names), and only `ouro
 `ouroboros.a` fit. So arc always directly wraps 7z or ar, in random orders too, and disabling
 both 7z and ar while keeping arc is an error. ZOO has no such limit: its type-2 directory
 entries carry the full name.
+
+T64 stores names of at most 16 characters. It also keeps the first two bytes of the file it holds
+in its directory entry, because a C64 program file starts with its load address. So t64 never
+holds `ouroboros.zip` itself, which has to appear unchanged in every layer, and t64 with nothing
+else enabled is an error.
 
 ## How it works
 
@@ -71,9 +76,12 @@ entries carry the full name.
   | pdf | an embedded-file stream with no filter |
   | cab | no compression |
   | br | uncompressed meta-blocks |
+  | lzfse | a raw block |
   | fat | a FAT12 volume with the file in contiguous clusters and a VFAT long name |
   | ext2 | an ext2 volume with the file in contiguous blocks |
   | squashfs | a squashfs 4.0 image with nothing compressed |
+  | erofs | an EROFS image with nothing compressed, the file in contiguous blocks |
+  | t64 | a PRG file: all but its first two bytes, the load address, which sit in the directory |
   | zoo | no packing |
   | arc | method 2 |
   | tar, cpio, ar, deb | already stored |
@@ -144,17 +152,20 @@ Ubuntu package.
 | `ouroboros.cpio` | `cpio -i -v -F ouroboros.cpio` | `-v` | cpio |
 | `*.lz4` | `lz4 -d -m -v ouroboros.a.lz4` | input name minus `.lz4` | lz4 |
 | `*.br` | `brotli -d -v ouroboros.deb.br` | input name minus `.br` | brotli |
+| `*.lzfse` | `f=ouroboros.tar.lzfse; lzfse -decode -v -i "$f" -o "${f%.lzfse}"` | `-v` | lzfse |
 | `ouroboros.a` | `ar xv ouroboros.a` | `v` | binutils |
 | `*.lzo` | `lzop -d -v ouroboros.deb.lzo` | `-v` | lzop |
 | `ouroboros.deb` | `dpkg-deb -X ouroboros.deb .` | `-X` (capital) | dpkg |
 | `ouroboros.ext2` | `7z x -bb1 ouroboros.ext2` | `-bb1` | 7zip |
 | `ouroboros.squashfs` | `unsquashfs -no-progress ouroboros.squashfs` | default | squashfs-tools |
+| `ouroboros.erofs` | `fsck.erofs -d7 --extract=. ouroboros.erofs` | `-d7` (among debug lines) | erofs-utils |
 | `ouroboros.lzh` | `lha x ouroboros.lzh` | default | lhasa |
 | `ouroboros.arj` | `arj x -y ouroboros.arj` | default | arj |
 | `ouroboros.rar` | `unrar x ouroboros.rar` | default | unrar |
 | `ouroboros.pdf` | `pdfdetach -saveall ouroboros.pdf` | nothing: it is the one attachment | poppler-utils |
 | `ouroboros.cab` | `cabextract ouroboros.cab` | default | cabextract |
 | `ouroboros.img` | `mcopy -v -i ouroboros.img '::*' .` | `-v` | mtools |
+| `ouroboros.t64` | `cbmconvert -v2 -t ouroboros.t64 && for f in *.prg; do mv -v "$f" "${f%.prg}"; done` | `-v2` | cbmconvert |
 | `ouroboros.zoo` | `unar -D ouroboros.zoo` | default | unar |
 | `ouroboros.arc` | `arc x ouroboros.arc` | default | arc |
 
@@ -177,6 +188,13 @@ A few of these need more than the obvious command:
   normal user it complains that it can't change the files' owner.
 - **squashfs:** unsquashfs writes into `squashfs-root/`. Add `-d .` to extract into the current
   directory instead (it then refuses to run if the directory isn't empty unless you also add `-f`).
+- **lzfse:** the tool won't work out an output name, so the command makes one from the input
+  name. It also fails on empty input, which a cycle never has.
+- **erofs:** `fsck.erofs` checks the image as it extracts; `--extract=.` writes into the current
+  directory.
+- **t64:** cbmconvert adds the C64 file type, `.prg`, to every name it writes, so the loop takes it
+  off again. It also puts the load address back in front of the file, so the result matches the
+  file that went in. It prints to stderr even when all goes well.
 - **pdf:** `pdfdetach -list ouroboros.pdf` shows the attachment's name first, if you want to see it.
   The PDF itself is one blank page; any PDF viewer with an attachments pane shows the file too.
 - **deb:** `dpkg-deb -X` unpacks `data.tar`, which holds the next layer, and lists what it wrote
@@ -250,9 +268,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy
 
 The end-to-end tests extract every layer with its real tool and fail if any tool writes to
 stderr or prints a warning. The tools are unzip, gzip, 7z, xz, tar, zstd, cpio, lz4, ar, lzop,
-brotli, dpkg-deb, lha, arj, unrar, cabextract, mtools, unar (zoo), arc, pdfdetach and pdfinfo,
-unsquashfs, and e2fsck and debugfs. On Ubuntu:
+brotli, lzfse, dpkg-deb, lha, arj, unrar, cabextract, mtools, unar (zoo), arc, pdfdetach and
+pdfinfo, unsquashfs, fsck.erofs, cbmconvert, and e2fsck and debugfs. On Ubuntu:
 
 ```sh
-sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop brotli lhasa arj unrar cabextract mtools unar arc poppler-utils squashfs-tools  # gzip, tar, dpkg, e2fsprogs are already there
+sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop brotli lhasa arj unrar cabextract mtools unar arc poppler-utils squashfs-tools lzfse erofs-utils cbmconvert  # gzip, tar, dpkg, e2fsprogs are already there
 ```

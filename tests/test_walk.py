@@ -28,11 +28,12 @@ def test_walks_every_method_back_to_an_identical_zip(tmp_path: Path) -> None:
     for command in ("unzip", "gzip -d -k -v", "7z x -bb1", "unxz -k -v", "tar -xvf", "zstd -d", "lz4 -d",
                     "dpkg-deb -X", "cabextract", "unar -D", "arc x", "brotli -d -v", "mcopy -v",
                     "7z x -bb1 ./ouroboros.ext2", "pdfdetach -saveall",
-                    "unsquashfs -no-progress"):  # fmt: skip
+                    "unsquashfs -no-progress", "lzfse -decode -v -i", "fsck.erofs -d7 --extract=.",
+                    "cbmconvert -v2 -t"):  # fmt: skip
         assert f"$ {command}" in text, command
     assert "$ unzip ./ouroboros.zip" in text  # no -d when the member is the next layer
     assert "inflating: ouroboros.arc.gz" in text  # each tool's own output is shown
-    # every command names only its input; each tool works out its output name
+    # every command names only its input (but lzfse, which needs both); each tool works out its output name
     assert "$ zstd -d -k ./ouroboros.cpio.zst\n" in text
     assert "$ lz4 -d -m -v ./ouroboros.a.lz4\n" in text
     assert text.rstrip().endswith("identical to the start")

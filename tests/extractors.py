@@ -16,6 +16,9 @@ EXTRACTORS: dict[str, list[list[str]]] = {
     "cpio": [["cpio", "-i", "--quiet", "-F", "{}"]],
     "lz4": [["lz4", "-d", "-q", "-m", "{}"]],
     "br": [["brotli", "-d", "{}"]],
+    "lzfse": [["lzfse", "-decode", "-i", "{}", "-o", "{stem}"]],
+    "erofs": [["fsck.erofs", "--extract=.", "{}"]],
+    "t64": [["cbmconvert", "-v0", "-t", "{}"]],
     "ar": [["ar", "x", "{}"]],
     "lzo": [["lzop", "-d", "{}"]],
     "deb": [["dpkg-deb", "-x", "{}", "."]],
@@ -35,14 +38,19 @@ EXTENSION_METHOD = {
     "zip": "zip", "gz": "gz", "7z": "7z", "xz": "xz", "tar": "tar", "zst": "zst", "cpio": "cpio",
     "lz4": "lz4", "a": "ar", "lzo": "lzo", "deb": "deb", "lzh": "lha", "arj": "arj", "rar": "rar",
     "cab": "cab", "zoo": "zoo", "arc": "arc", "br": "br", "img": "fat",
-    "ext2": "ext2", "pdf": "pdf", "squashfs": "squashfs",
+    "ext2": "ext2", "pdf": "pdf", "squashfs": "squashfs", "lzfse": "lzfse", "erofs": "erofs", "t64": "t64",
 }  # fmt: skip
 
 
+# What a tool adds to the name of the file it extracts, taken off again after extracting.
+ADDED_SUFFIX = {"t64": ".prg"}  # cbmconvert adds the C64 file type
+
+
 def command_for(method: str, archive: str) -> list[str]:
+    stem = archive.rsplit(".", 1)[0]
     for candidate in EXTRACTORS[method]:
         if shutil.which(candidate[0]):
-            return [archive if arg == "{}" else arg for arg in candidate]
+            return [{"{}": archive, "{stem}": stem}.get(arg, arg) for arg in candidate]
     raise AssertionError(f"no extractor installed for {method}: {EXTRACTORS[method]}")
 
 
@@ -60,6 +68,10 @@ def extract(method: str, archive: Path) -> Path:
     assert "warning" not in proc.stdout.lower(), f"{argv} warned:\n{proc.stdout}"
     produced = [p for p in cwd.rglob("*") if p not in before and p.is_file()]
     assert len(produced) == 1, f"{argv} produced {produced}"
+    suffix = ADDED_SUFFIX.get(method)
+    if suffix:
+        assert produced[0].name.endswith(suffix), produced[0]
+        return produced[0].rename(produced[0].with_name(produced[0].name.removesuffix(suffix)))
     return produced[0]
 
 
