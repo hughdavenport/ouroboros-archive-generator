@@ -99,8 +99,9 @@ uv run ouroboros-walk out/ouroboros.zip
 ```
 
 It extracts each layer in a fresh temporary directory, using the commands below, and prints
-every command with that tool's output. It stops when a file with the starting name comes back,
-then compares the bytes. It exits 0 if they match and 1 otherwise, including when a step fails.
+every command with that tool's output. It stops when the starting file comes back, recognised by its
+bytes under any name (so a downloaded `ouroboros-common.zip` works as is) or by its name. It
+exits 0 if the bytes match and 1 otherwise, including when a step fails.
 
 The walker is safe to point at files you didn't make:
 - tools run without a shell;

@@ -103,3 +103,12 @@ def test_a_zip_that_contains_itself_is_unzipped_aside(tmp_path: Path) -> None:
     assert walk(_write(tmp_path, "ouroboros.zip", build(()).zip), out=out) == 0
     assert "$ unzip -d unzipped ./ouroboros.zip" in out.getvalue()
     assert out.getvalue().rstrip().endswith("identical to the start")
+
+
+def test_recognises_the_start_by_its_bytes_whatever_it_is_called(tmp_path: Path) -> None:
+    cycle = build(("gz", "tar"))
+    out = io.StringIO()
+    assert walk(_write(tmp_path, "ouroboros-common.zip", cycle.zip), out=out) == 0
+    text = out.getvalue()
+    assert "back to the start as ouroboros.zip after 3 steps" in text
+    assert text.rstrip().endswith("identical to the start")

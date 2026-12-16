@@ -1,8 +1,8 @@
 """Walk a file through its chain of archives, printing each extraction command and its output.
 
 Each step extracts into a fresh directory with the tool for the file's extension, and must
-produce exactly one regular file. The walk ends when a file with the starting name comes back,
-and reports whether it is byte for byte the file it started from.
+produce exactly one regular file. The walk ends when the starting file's exact bytes come back,
+under any name, or a file with the starting name does; it reports whether the bytes match.
 
 The files walked may come from anyone, so tools run without a shell, file names are passed as
 ``./name`` so none can pass for an option, no tool can stop to ask a question, and every step has a
@@ -104,8 +104,13 @@ def _sha256(path: Path) -> str:
 
 
 def walk(start: Path, out: TextIO = sys.stdout, max_steps: int = MAX_STEPS) -> int:
-    """Walk from ``start`` until its name comes back. 0 if the bytes match too, 1 otherwise."""
+    """Walk from ``start`` until it comes back. 0 if the bytes match, 1 otherwise.
+
+    The start comes back when a step produces its exact bytes, whatever the file is called (a
+    downloaded ouroboros-common.zip comes back as ouroboros.zip), or a file with its name.
+    """
     start = start.resolve()
+    original = start.read_bytes()
     with tempfile.TemporaryDirectory(prefix="ouroboros-walk-") as tmp:
         current = start
         for step in range(1, max_steps + 1):
@@ -119,13 +124,13 @@ def walk(start: Path, out: TextIO = sys.stdout, max_steps: int = MAX_STEPS) -> i
                 print(f"stopped: {e}", file=out)
                 return 1
             print(f"  -> {current.name} ({current.stat().st_size:,} bytes)", file=out)
-            if current.name == start.name:
-                same = current.read_bytes() == start.read_bytes()
+            same = current.read_bytes() == original
+            if same or current.name == start.name:
                 verdict = "identical to the start" if same else "different from the start"
-                print(f"\nback to {start.name} after {step} steps, sha256 {_sha256(current)}: {verdict}",
-                      file=out)  # fmt: skip
+                back = start.name if current.name == start.name else f"the start as {current.name}"
+                print(f"\nback to {back} after {step} steps, sha256 {_sha256(current)}: {verdict}", file=out)
                 return 0 if same else 1
-        print(f"\nstopped: gave up after {max_steps} steps without getting back to {start.name}", file=out)
+        print(f"\nstopped: gave up after {max_steps} steps without getting back to the start", file=out)
         return 1
 
 
@@ -133,7 +138,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="ouroboros-walk",
         description="Extract a file layer by layer, printing each command and its output, "
-        "until a file with the same name comes back; then compare the two.",
+        "until it comes back: a file with the same bytes, or with the same name (then compared).",
     )
     parser.add_argument("file", type=Path, help="the file to start from, such as ouroboros.zip")
     parser.add_argument("--max-steps", type=int, default=MAX_STEPS, help=f"default {MAX_STEPS}")
