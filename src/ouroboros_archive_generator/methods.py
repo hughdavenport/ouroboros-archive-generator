@@ -1,0 +1,170 @@
+"""The layer methods a cycle can pass through, and how a chain of them is named and ordered.
+
+A cycle always starts at ouroboros.zip, whose DEFLATE quine carries everything. Each method after
+it wraps the next file. Stream methods (gzip, xz, ...) name their output after their input plus an
+extension; archive methods are named ``ouroboros.<ext>`` and hold their input as a named member.
+"""
+
+import random
+import zlib
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+
+from ouroboros_archive_generator.checksums import crc16_arc
+from ouroboros_archive_generator.formats import (
+    GZIP_MIN_PADDING,
+    SEVENZIP_MIN_PADDING,
+    gzip_stored,
+    sevenzip_copy,
+    tar_wrap,
+    xz_stored,
+)
+from ouroboros_archive_generator.retro import (
+    CAB_MIN_PADDING,
+    arc_archive,
+    arj_archive,
+    cab_stored,
+    lha_level2,
+    rar5_archive,
+    zoo_archive,
+)
+from ouroboros_archive_generator.streams import SKIPPABLE_MIN_PADDING, lz4_uncompressed, lzop_stored, zstd_raw
+from ouroboros_archive_generator.unix import ar_archive, cpio_newc, deb_package
+
+BASE_NAME = "ouroboros"
+ZIP_NAME = f"{BASE_NAME}.zip"
+
+Fields = tuple[int, ...]
+Writer = Callable[[str, bytes, Fields, int], bytes]
+
+
+@dataclass(frozen=True)
+class Method:
+    name: str
+    ext: str
+    stream: bool
+    writer: Writer
+    # Checksums over the payload that the format stores. They are written as given, so the cycle
+    # builder can solve for the values that hold once every layer contains every other.
+    checksum_bits: tuple[int, ...] = ()
+    checksums: Callable[[bytes], Fields] = lambda _payload: ()
+    # Smallest number of filler bytes this method can add outside its payload, or None.
+    min_padding: int | None = None
+    max_member_name: int | None = None
+
+    def file_name(self, inner: str) -> str:
+        return f"{inner}.{self.ext}" if self.stream else f"{BASE_NAME}.{self.ext}"
+
+    def write(self, member: str, payload: bytes, fields: Fields, padding: int = 0) -> bytes:
+        if padding and self.min_padding is None:
+            raise ValueError(f"{self.name} cannot hold padding")
+        if self.max_member_name is not None and len(member) > self.max_member_name:
+            raise ValueError(f"{self.name} member names are at most {self.max_member_name} characters")
+        return self.writer(member, payload, fields, padding)
+
+
+def _crc32(payload: bytes) -> Fields:
+    return (zlib.crc32(payload),)
+
+
+def _crc16(payload: bytes) -> Fields:
+    return (crc16_arc(payload),)
+
+
+_ALL = [
+    Method("gz", "gz", True, lambda m, p, f, pad: gzip_stored(p, f[0], pad, name=m),
+           (32,), _crc32, GZIP_MIN_PADDING),
+    Method("arc", "arc", False, lambda m, p, f, pad: arc_archive(m, p, f[0]), (16,), _crc16,
+           max_member_name=12),
+    Method("7z", "7z", False, lambda m, p, f, pad: sevenzip_copy(m, p, pad),
+           min_padding=SEVENZIP_MIN_PADDING),
+    Method("xz", "xz", True, lambda m, p, f, pad: xz_stored(p)),
+    Method("tar", "tar", False, lambda m, p, f, pad: tar_wrap(m, p)),
+    Method("zst", "zst", True, lambda m, p, f, pad: zstd_raw(p, pad), min_padding=SKIPPABLE_MIN_PADDING),
+    Method("cpio", "cpio", False, lambda m, p, f, pad: cpio_newc(m, p, pad), min_padding=1),
+    Method("lz4", "lz4", True, lambda m, p, f, pad: lz4_uncompressed(p, pad),
+           min_padding=SKIPPABLE_MIN_PADDING),
+    Method("ar", "a", False, lambda m, p, f, pad: ar_archive([(m, p)])),
+    Method("lzo", "lzo", True, lambda m, p, f, pad: lzop_stored(m, p)),
+    Method("deb", "deb", False, lambda m, p, f, pad: deb_package(m, p)),
+    Method("lha", "lzh", False, lambda m, p, f, pad: lha_level2(m, p, f[0]), (16,), _crc16),
+    Method("arj", "arj", False, lambda m, p, f, pad: arj_archive(f"{BASE_NAME}.arj", m, p, f[0]),
+           (32,), _crc32),
+    Method("rar", "rar", False, lambda m, p, f, pad: rar5_archive(m, p, f[0]), (32,), _crc32),
+    Method("cab", "cab", False, lambda m, p, f, pad: cab_stored(m, p, pad), min_padding=CAB_MIN_PADDING),
+    Method("zoo", "zoo", False, lambda m, p, f, pad: zoo_archive(m, p, f[0]), (16,), _crc16),
+]  # fmt: skip
+
+METHODS: dict[str, Method] = {m.name: m for m in _ALL}
+CANONICAL_ORDER: tuple[str, ...] = tuple(m.name for m in _ALL)
+PADDING_HOSTS = frozenset(name for name, m in METHODS.items() if m.min_padding is not None)
+
+
+def chain_names(order: Iterable[str]) -> list[str]:
+    """File names round the cycle: ouroboros.zip, then the file each method in ``order`` produces."""
+    names: list[str] = []
+    inner = ZIP_NAME
+    for name in reversed(tuple(order)):
+        inner = METHODS[name].file_name(inner)
+        names.append(inner)
+    return [ZIP_NAME, *reversed(names)]
+
+
+def _check_known(names: Iterable[str]) -> None:
+    unknown = sorted(set(names) - set(METHODS))
+    if unknown:
+        raise ValueError(f"unknown method(s): {', '.join(unknown)}; known: {', '.join(CANONICAL_ORDER)}")
+
+
+def _fits(order: tuple[str, ...]) -> bool:
+    names = chain_names(order)
+    for i, name in enumerate(order):
+        limit = METHODS[name].max_member_name
+        if limit is not None and len(names[i + 2] if i + 2 < len(names) else ZIP_NAME) > limit:
+            return False
+    return True
+
+
+def _short_name_wrappers(chosen: set[str]) -> list[str]:
+    """Methods whose output has a name short enough to sit inside ARC, which allows 12 characters."""
+    limit = METHODS["arc"].max_member_name or 0
+    return [n for n in CANONICAL_ORDER if n in chosen and len(METHODS[n].file_name(ZIP_NAME)) <= limit]
+
+
+def _with_arc_placed(order: tuple[str, ...]) -> tuple[str, ...]:
+    """``order``, with arc moved straight before the first method whose output name it can hold."""
+    if "arc" not in order or _fits(order):
+        return order
+    rest = [n for n in order if n != "arc"]
+    wrapped = next(n for n in rest if n in _short_name_wrappers(set(order)))
+    at = rest.index(wrapped)
+    return (*rest[:at], "arc", *rest[at:])
+
+
+def choose_order(enabled: Iterable[str] | None = None, seed: int | None = None) -> tuple[str, ...]:
+    """The methods to chain, in order. Without a seed, canonical order; with one, a shuffle.
+
+    A shuffled order starts with a method that can hold padding (when one is enabled), which the
+    cycle builder needs to close the loop on sizes. Either way, arc directly wraps a file with a
+    name of at most 12 characters: ouroboros.7z or ouroboros.a.
+    """
+    chosen = set(CANONICAL_ORDER if enabled is None else enabled)
+    _check_known(chosen)
+    if "arc" in chosen and not _short_name_wrappers(chosen):
+        short = [METHODS[n].file_name(ZIP_NAME) for n in CANONICAL_ORDER if n in ("7z", "ar")]
+        raise ValueError(
+            f"arc stores member names of at most {METHODS['arc'].max_member_name} characters, so it "
+            f"must wrap {' or '.join(short)}: enable 7z or ar, or disable arc"
+        )
+    order = _with_arc_placed(tuple(name for name in CANONICAL_ORDER if name in chosen))
+    if seed is None:
+        return order
+    rng = random.Random(seed)
+    want_host = bool(chosen & PADDING_HOSTS)
+    shuffled = list(order)
+    for _ in range(10_000):
+        rng.shuffle(shuffled)
+        candidate = tuple(shuffled)
+        if (not want_host or candidate[0] in PADDING_HOSTS) and _fits(candidate):
+            return candidate
+    raise ValueError(f"no ordering of {sorted(chosen)} satisfies the name-length limits")

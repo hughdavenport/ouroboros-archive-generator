@@ -1,0 +1,151 @@
+# ouroboros-archive-generator
+
+Builds an `ouroboros.zip` that passes through a chain of up to sixteen other archivers and compressors,
+in random order, and comes back to itself byte for byte:
+
+```
+$ uv run ouroboros-archive-generator --seed 6 --all-layers out/
+seed 6
+ouroboros.zip -> ouroboros.cpio -> ouroboros.cab -> ouroboros.zoo -> ouroboros.rar.zst.lz4 -> ... -> ouroboros.zip.lzo -> ouroboros.zip
+```
+
+The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, deb, lha, arj, rar, cab, zoo and arc.
+zip is always first, because it carries the quine.
+
+```sh
+uv run ouroboros-archive-generator out/                 # every method, random order; prints the seed
+uv run ouroboros-archive-generator --seed 42 out/       # reproducible order
+uv run ouroboros-archive-generator --fixed-order out/   # gz -> arc -> 7z -> xz -> tar -> ... -> zoo
+uv run ouroboros-archive-generator --disable-rar --disable-deb out/   # leave methods out
+uv run ouroboros-archive-generator --all-layers out/    # also write every intermediate file
+```
+
+Stream methods name their output after their input (`ouroboros.7z` becomes `ouroboros.7z.gz`). Archive
+methods are called `ouroboros.<ext>` and hold their input as a named member. With every method
+disabled you get a plain zip that contains itself.
+
+ARC stores member names of at most 12 characters (8.3 DOS names), and only `ouroboros.7z` and
+`ouroboros.a` fit. So arc always directly wraps 7z or ar, in random orders too, and disabling
+both 7z and ar while keeping arc is an error. ZOO has no such limit: its type-2 directory
+entries carry the full name.
+
+## How it works
+
+- **Only one layer compresses anything.** The zip member's DEFLATE stream `Z` is a generalised
+  [Russ Cox quine](https://research.swtch.com/zip): it inflates to `P + Z + S`, where `P` and `S`
+  are everything in the zip's member before and after the zip's own compressed data. The repeat
+  that reproduces `P` is split across several matches and padded to an exact byte size, so `P`
+  can be kilobytes of headers rather than one 258-byte match.
+- **Every other layer stores its payload verbatim:**
+
+  | Method | Stored as |
+  |---|---|
+  | gz | stored blocks |
+  | 7z | the `Copy` coder |
+  | xz | LZMA2 uncompressed chunks, check type None |
+  | zst | raw blocks |
+  | lz4 | uncompressed blocks |
+  | lzo | blocks whose compressed size equals their uncompressed size |
+  | lha | method `-lh0-` |
+  | arj | method 0 |
+  | rar | RAR 5 store |
+  | cab | no compression |
+  | zoo | no packing |
+  | arc | method 2 |
+  | tar, cpio, ar, deb | already stored |
+
+  So `ouroboros.zip` appears unchanged inside every layer.
+- **Sizes.** Several formats pad to a boundary (tar to 512, cpio to 4, ar to 2, xz to 4). Because
+  `Z` contains that padding, its length depends on itself. The outermost layer is always one that
+  can hold filler bytes, and it takes up the slack:
+
+  | Method | Holds filler in |
+  |---|---|
+  | gz | an `FEXTRA` field |
+  | 7z | a `kDummy` record |
+  | zst, lz4 | a skippable frame |
+  | cpio | trailing bytes |
+  | cab | the reserved header area |
+
+  A random order always puts one of these first.
+- **Checksums.** The zip CRC-32 and the stored-data checksums of gz, rar, arj (CRC-32) and lha,
+  zoo, arc (CRC-16) each cover data that contains all of these fields. Both CRCs are affine over
+  GF(2), so the fields come from solving one linear system, with no brute force. Checksums that
+  aren't linear (xxHash, Adler-32) are either left off or cover only headers.
+
+## Why `.xz` and not `.bz2`
+
+A cycle needs some compressed layer whose output contains its own compressed bytes, and the
+cycle's bytes have to pass through every layer. bzip2 can't pass them through: it has no stored
+mode and no back-references, the Burrows-Wheeler transform scatters every input byte across the
+block, and block CRCs are mandatory.
+
+## Extracting each layer
+
+Each command extracts into the current directory and prints the name of the file it wrote,
+or names it in the command itself. The tests run the same tools, quietly. The last column is the
+Ubuntu package.
+
+| File | Command | Shows the output name by | Package |
+|---|---|---|---|
+| `ouroboros.zip` | `unzip -d unzipped ouroboros.zip` | default | unzip |
+| `*.gz` | `gzip -d -k -v ouroboros.7z.gz` | `-v` | gzip |
+| `ouroboros.7z` | `7z x -bb1 ouroboros.7z` | `-bb1` | 7zip |
+| `*.xz` | `xz -dc ouroboros.zip.xz > ouroboros.zip` | the command | xz-utils |
+| `ouroboros.tar` | `tar -xvf ouroboros.tar` | `-v` | tar |
+| `*.zst` | `zstd -d ouroboros.cpio.zst -o ouroboros.cpio` | the command | zstd |
+| `ouroboros.cpio` | `cpio -i -v -F ouroboros.cpio` | `-v` | cpio |
+| `*.lz4` | `lz4 -d ouroboros.a.lz4 ouroboros.a` | the command | lz4 |
+| `ouroboros.a` | `ar xv ouroboros.a` | `v` | binutils |
+| `*.lzo` | `lzop -d -v ouroboros.deb.lzo` | `-v` | lzop |
+| `ouroboros.deb` | `dpkg-deb -X ouroboros.deb .` | `-X` (capital) | dpkg |
+| `ouroboros.lzh` | `lha x ouroboros.lzh` | default | lhasa |
+| `ouroboros.arj` | `arj x -y ouroboros.arj` | default | arj |
+| `ouroboros.rar` | `unrar x ouroboros.rar` | default | unrar |
+| `ouroboros.cab` | `cabextract ouroboros.cab` | default | cabextract |
+| `ouroboros.zoo` | `unar -D ouroboros.zoo` | default | unar |
+| `ouroboros.arc` | `arc x ouroboros.arc` | default | arc |
+
+A few of these need more than the obvious command:
+
+- **zip:** use `-d`. In a chain where ouroboros.zip's member is itself called `ouroboros.zip`,
+  extracting in place would overwrite the archive you're reading.
+- **xz, zstd and lz4:** these print only the input name, even with `-v`, so the commands name the
+  output instead. If you give lz4 no output name it writes to stdout whenever stdout isn't a
+  terminal, such as in a script; `-m` makes it derive the name from the input instead.
+- **gz:** `-k` keeps the input file. You don't need it, but it lets you compare layers afterwards.
+  With `-v`, gzip also prints `extra field of N bytes ignored`. That's expected: the field is the
+  padding that holds the cycle's sizes together, and gzip skips it without error.
+- **deb:** `dpkg-deb -X` unpacks `data.tar`, which holds the next layer, and lists what it wrote
+  (lower-case `-x` is silent). `ar xv ouroboros.deb` also works, but it leaves `data.tar` for you to
+  extract.
+- **arc:** use a native extractor (`arc` or `nomarch`), not `unar`. Every layer contains every
+  other layer's headers, an ARJ header included. ARJ readers scan forward for the header magic, to
+  handle self-extracting executables, and unar runs that check before its ARC check. So unar reads
+  `ouroboros.arc` as an ARJ archive and extracts the wrong member. unar is fine for
+  `ouroboros.zoo`, which has no native Ubuntu extractor.
+
+To check that you got back where you started, compare the last ouroboros.zip with the first, for
+example `cmp out/ouroboros.zip unzipped/ouroboros.zip`. `cmp` prints nothing when the files are identical.
+
+## Caution
+
+This is a well-formed archive that never bottoms out. A scanner that unpacks archives
+recursively without a depth or total-size limit will loop until something gives out. Every
+format here is one such scanners routinely unpack. Only feed it to systems you're allowed to
+test.
+
+## Development
+
+```sh
+uv run pytest      # unit, integration and end-to-end tests against the real tools
+uv run ruff check . && uv run ruff format --check . && uv run mypy
+```
+
+The end-to-end tests extract every layer with its real tool and fail if any tool writes to
+stderr or prints a warning. The tools are unzip, gzip, 7z, xz, tar, zstd, cpio, lz4, ar, lzop,
+dpkg-deb, lha, arj, unrar, cabextract, unar (zoo) and arc. On Ubuntu:
+
+```sh
+sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop lhasa arj unrar cabextract unar arc  # gzip, tar, dpkg are already there
+```

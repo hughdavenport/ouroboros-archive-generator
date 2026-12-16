@@ -1,0 +1,54 @@
+"""Integration: build cycles in-process, then walk them with the real extractors."""
+
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from ouroboros_archive_generator.cycle import build
+from ouroboros_archive_generator.methods import CANONICAL_ORDER, chain_names, choose_order
+from tests.extractors import walk
+
+ORDERS = [
+    pytest.param((), id="zip-only"),
+    pytest.param(("gz",), id="gz"),
+    pytest.param(("gz", "7z", "xz", "tar"), id="original-four"),
+    pytest.param(("cpio", "tar", "deb"), id="aligned-layers-inside-a-host"),
+    pytest.param(CANONICAL_ORDER, id="canonical"),
+    *[pytest.param(choose_order(seed=s), id=f"seed{s}") for s in (1, 2, 3)],
+]
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_cycle_walks_back_to_identical_zip(order: tuple[str, ...], tmp_path: Path) -> None:
+    cycle = build(order)
+    assert [name for name, _ in cycle.files] == chain_names(order)
+
+    start = tmp_path / "start" / "ouroboros.zip"
+    start.parent.mkdir()
+    start.write_bytes(cycle.zip)
+    seen = walk(start)
+
+    assert [p.name for p in seen] == [*chain_names(order), "ouroboros.zip"]
+    for path, (_, data) in zip(seen, cycle.files, strict=False):
+        assert path.read_bytes() == data
+    assert seen[-1].read_bytes() == cycle.zip
+
+
+@pytest.mark.parametrize("order", ORDERS[:3])
+def test_zip_validates_with_stdlib(order: tuple[str, ...]) -> None:
+    cycle = build(order)
+    with zipfile.ZipFile(io.BytesIO(cycle.zip)) as zf:
+        assert zf.testzip() is None
+        assert zf.namelist() == [chain_names(order)[1] if order else "ouroboros.zip"]
+
+
+def test_build_is_deterministic() -> None:
+    order = choose_order(seed=5)
+    assert build(order) == build(order)
+
+
+def test_build_rejects_unknown_method() -> None:
+    with pytest.raises(ValueError):
+        build(("gz", "bz2"))
