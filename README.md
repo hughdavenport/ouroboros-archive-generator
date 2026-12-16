@@ -73,13 +73,6 @@ entries carry the full name.
   GF(2), so the fields come from solving one linear system, with no brute force. Checksums that
   aren't linear (xxHash, Adler-32) are either left off or cover only headers.
 
-## Why `.xz` and not `.bz2`
-
-A cycle needs some compressed layer whose output contains its own compressed bytes, and the
-cycle's bytes have to pass through every layer. bzip2 can't pass them through: it has no stored
-mode and no back-references, the Burrows-Wheeler transform scatters every input byte across the
-block, and block CRCs are mandatory.
-
 ## Extracting each layer
 
 To walk a whole chain automatically, run `ouroboros-walk`:
