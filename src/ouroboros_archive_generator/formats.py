@@ -22,6 +22,29 @@ def check_padding(padding: int, minimum: int, maximum: int = 0xFFFF) -> None:
         raise ValueError(f"padding must be 0 or {minimum}..{maximum}, not {padding}")
 
 
+Span = tuple[int, int]
+
+
+def split_blocks(data: bytes, max_block: int, keep: Span | None = None) -> list[bytes]:
+    """``data`` in blocks of at most ``max_block`` bytes, with no boundary inside ``keep``.
+
+    ``keep`` is a [start, end) range that must come out contiguous: in a cycle it is the copy of
+    ouroboros.zip, and a block header in the middle of it would break the quine. A block ends
+    early, at the start of the range, rather than cut through it.
+    """
+    start, end = keep or (0, 0)
+    if end - start > max_block:
+        raise ValueError(f"cannot keep {end - start} bytes together in blocks of {max_block}")
+    blocks, at = [], 0
+    while at < len(data):
+        cut = min(at + max_block, len(data))
+        if start < cut < end:
+            cut = start if start > at else end
+        blocks.append(data[at:cut])
+        at = cut
+    return blocks
+
+
 def tar_wrap(name: str, data: bytes) -> bytes:
     """A POSIX ustar archive holding one regular file, ending in the two zero end-of-archive blocks."""
     info = tarfile.TarInfo(name)
@@ -35,7 +58,9 @@ def tar_wrap(name: str, data: bytes) -> bytes:
 GZIP_MIN_PADDING = 6  # XLEN plus one subfield header
 
 
-def gzip_stored(data: bytes, crc: int, padding: int = 0, name: str | None = None) -> bytes:
+def gzip_stored(
+    data: bytes, crc: int, padding: int = 0, name: str | None = None, keep: Span | None = None
+) -> bytes:
     """A gzip member whose DEFLATE body is stored blocks. ``crc`` is written as given, unchecked.
 
     ``padding`` grows the header by that many bytes (0, or at least ``GZIP_MIN_PADDING``) with an
@@ -50,7 +75,7 @@ def gzip_stored(data: bytes, crc: int, padding: int = 0, name: str | None = None
     if name is not None:
         header += name.encode("latin-1") + b"\x00"
     body = bytearray()
-    chunks = [data[i : i + 65535] for i in range(0, len(data), 65535)] or [b""]
+    chunks = split_blocks(data, 65535, keep) or [b""]
     for i, chunk in enumerate(chunks):
         final = i == len(chunks) - 1
         n = len(chunk)
@@ -79,7 +104,7 @@ def _lzma2_dict_prop(size: int) -> int:
     return 40
 
 
-def xz_stored(data: bytes) -> bytes:
+def xz_stored(data: bytes, keep: Span | None = None) -> bytes:
     """An .xz stream with one LZMA2 block of uncompressed chunks and integrity check type None."""
     flags = b"\x00\x00"  # check type 0: None
     stream_header = b"\xfd7zXZ\x00" + flags + struct.pack("<I", zlib.crc32(flags))
@@ -90,8 +115,7 @@ def xz_stored(data: bytes) -> bytes:
     block_header = body + struct.pack("<I", zlib.crc32(body))
 
     chunks = bytearray()
-    for i in range(0, len(data), 65536):
-        chunk = data[i : i + 65536]
+    for i, chunk in enumerate(split_blocks(data, 65536, keep)):
         chunks += (b"\x01" if i == 0 else b"\x02") + struct.pack(">H", len(chunk) - 1) + chunk
     chunks += b"\x00"
     unpadded = len(block_header) + len(chunks)

@@ -14,6 +14,7 @@ from ouroboros_archive_generator.checksums import crc16_arc
 from ouroboros_archive_generator.formats import (
     GZIP_MIN_PADDING,
     SEVENZIP_MIN_PADDING,
+    Span,
     gzip_stored,
     sevenzip_copy,
     tar_wrap,
@@ -24,18 +25,26 @@ from ouroboros_archive_generator.retro import (
     arc_archive,
     arj_archive,
     cab_stored,
+    fat_image,
     lha_level2,
     rar5_archive,
     zoo_archive,
 )
-from ouroboros_archive_generator.streams import SKIPPABLE_MIN_PADDING, lz4_uncompressed, lzop_stored, zstd_raw
+from ouroboros_archive_generator.streams import (
+    SKIPPABLE_MIN_PADDING,
+    brotli_stored,
+    lz4_uncompressed,
+    lzop_stored,
+    zstd_raw,
+)
 from ouroboros_archive_generator.unix import ar_archive, cpio_newc, deb_package
 
 BASE_NAME = "ouroboros"
 ZIP_NAME = f"{BASE_NAME}.zip"
 
 Fields = tuple[int, ...]
-Writer = Callable[[str, bytes, Fields, int], bytes]
+# (member name, payload, checksum fields, padding, range of the payload to keep in one block)
+Writer = Callable[[str, bytes, Fields, int, Span | None], bytes]
 
 
 @dataclass(frozen=True)
@@ -55,12 +64,14 @@ class Method:
     def file_name(self, inner: str) -> str:
         return f"{inner}.{self.ext}" if self.stream else f"{BASE_NAME}.{self.ext}"
 
-    def write(self, member: str, payload: bytes, fields: Fields, padding: int = 0) -> bytes:
+    def write(
+        self, member: str, payload: bytes, fields: Fields, padding: int = 0, keep: Span | None = None
+    ) -> bytes:
         if padding and self.min_padding is None:
             raise ValueError(f"{self.name} cannot hold padding")
         if self.max_member_name is not None and len(member) > self.max_member_name:
             raise ValueError(f"{self.name} member names are at most {self.max_member_name} characters")
-        return self.writer(member, payload, fields, padding)
+        return self.writer(member, payload, fields, padding, keep)
 
 
 def _crc32(payload: bytes) -> Fields:
@@ -72,27 +83,31 @@ def _crc16(payload: bytes) -> Fields:
 
 
 _ALL = [
-    Method("gz", "gz", True, lambda m, p, f, pad: gzip_stored(p, f[0], pad, name=m),
+    Method("gz", "gz", True, lambda m, p, f, pad, keep: gzip_stored(p, f[0], pad, name=m, keep=keep),
            (32,), _crc32, GZIP_MIN_PADDING),
-    Method("arc", "arc", False, lambda m, p, f, pad: arc_archive(m, p, f[0]), (16,), _crc16,
+    Method("arc", "arc", False, lambda m, p, f, pad, keep: arc_archive(m, p, f[0]), (16,), _crc16,
            max_member_name=12),
-    Method("7z", "7z", False, lambda m, p, f, pad: sevenzip_copy(m, p, pad),
+    Method("7z", "7z", False, lambda m, p, f, pad, keep: sevenzip_copy(m, p, pad),
            min_padding=SEVENZIP_MIN_PADDING),
-    Method("xz", "xz", True, lambda m, p, f, pad: xz_stored(p)),
-    Method("tar", "tar", False, lambda m, p, f, pad: tar_wrap(m, p)),
-    Method("zst", "zst", True, lambda m, p, f, pad: zstd_raw(p, pad), min_padding=SKIPPABLE_MIN_PADDING),
-    Method("cpio", "cpio", False, lambda m, p, f, pad: cpio_newc(m, p, pad), min_padding=1),
-    Method("lz4", "lz4", True, lambda m, p, f, pad: lz4_uncompressed(p, pad),
+    Method("xz", "xz", True, lambda m, p, f, pad, keep: xz_stored(p, keep)),
+    Method("tar", "tar", False, lambda m, p, f, pad, keep: tar_wrap(m, p)),
+    Method("zst", "zst", True, lambda m, p, f, pad, keep: zstd_raw(p, pad, keep),
            min_padding=SKIPPABLE_MIN_PADDING),
-    Method("ar", "a", False, lambda m, p, f, pad: ar_archive([(m, p)])),
-    Method("lzo", "lzo", True, lambda m, p, f, pad: lzop_stored(m, p)),
-    Method("deb", "deb", False, lambda m, p, f, pad: deb_package(m, p)),
-    Method("lha", "lzh", False, lambda m, p, f, pad: lha_level2(m, p, f[0]), (16,), _crc16),
-    Method("arj", "arj", False, lambda m, p, f, pad: arj_archive(f"{BASE_NAME}.arj", m, p, f[0]),
+    Method("cpio", "cpio", False, lambda m, p, f, pad, keep: cpio_newc(m, p, pad), min_padding=1),
+    Method("lz4", "lz4", True, lambda m, p, f, pad, keep: lz4_uncompressed(p, pad, keep),
+           min_padding=SKIPPABLE_MIN_PADDING),
+    Method("ar", "a", False, lambda m, p, f, pad, keep: ar_archive([(m, p)])),
+    Method("lzo", "lzo", True, lambda m, p, f, pad, keep: lzop_stored(m, p, keep)),
+    Method("br", "br", True, lambda m, p, f, pad, keep: brotli_stored(p, keep)),
+    Method("deb", "deb", False, lambda m, p, f, pad, keep: deb_package(m, p)),
+    Method("lha", "lzh", False, lambda m, p, f, pad, keep: lha_level2(m, p, f[0]), (16,), _crc16),
+    Method("arj", "arj", False, lambda m, p, f, pad, keep: arj_archive(f"{BASE_NAME}.arj", m, p, f[0]),
            (32,), _crc32),
-    Method("rar", "rar", False, lambda m, p, f, pad: rar5_archive(m, p, f[0]), (32,), _crc32),
-    Method("cab", "cab", False, lambda m, p, f, pad: cab_stored(m, p, pad), min_padding=CAB_MIN_PADDING),
-    Method("zoo", "zoo", False, lambda m, p, f, pad: zoo_archive(m, p, f[0]), (16,), _crc16),
+    Method("rar", "rar", False, lambda m, p, f, pad, keep: rar5_archive(m, p, f[0]), (32,), _crc32),
+    Method("cab", "cab", False, lambda m, p, f, pad, keep: cab_stored(m, p, pad, keep),
+           min_padding=CAB_MIN_PADDING),
+    Method("fat", "img", False, lambda m, p, f, pad, keep: fat_image(m, p)),
+    Method("zoo", "zoo", False, lambda m, p, f, pad, keep: zoo_archive(m, p, f[0]), (16,), _crc16),
 ]  # fmt: skip
 
 METHODS: dict[str, Method] = {m.name: m for m in _ALL}
@@ -105,9 +120,9 @@ PROFILES: dict[str, frozenset[str]] = {
     # What most people meet: tarballs, plus 7-Zip and RAR downloads.
     "common": frozenset({"gz", "xz", "tar", "zst", "7z", "rar"}),
     # Linux packaging and distro tooling.
-    "unix": frozenset({"gz", "xz", "tar", "zst", "lz4", "lzo", "cpio", "ar", "deb"}),
-    # The BBS and shareware era. ar (1971) gives ARC a short enough name to wrap.
-    "retro": frozenset({"lha", "arj", "zoo", "arc", "cab", "ar"}),
+    "unix": frozenset({"gz", "xz", "tar", "zst", "lz4", "lzo", "br", "cpio", "ar", "deb"}),
+    # The BBS and shareware era, and the floppy disk. ar (1971) gives ARC a short enough name to wrap.
+    "retro": frozenset({"lha", "arj", "zoo", "arc", "cab", "fat", "ar"}),
 }
 
 

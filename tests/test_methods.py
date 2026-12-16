@@ -113,3 +113,17 @@ def test_arj_timestamp_is_the_fixed_mtime(tmp_path: Path) -> None:
     path.write_bytes(m.write(INNER, PAYLOAD, m.checksums(PAYLOAD), 0))
     out = extract("arj", path)
     assert int(out.stat().st_mtime) == MTIME
+
+
+# Each span crosses a block boundary of some format: CAB at 32768, gzip/xz/brotli at 64 KiB, zstd at
+# 128 KiB. Writers must not split the span, because in a cycle it is the copy of ouroboros.zip.
+_BIG = bytes((i * 31 + 7) % 251 for i in range(140_000))
+
+
+@pytest.mark.parametrize("span", [(30_000, 40_000), (60_000, 70_000), (125_000, 135_000)])
+@pytest.mark.parametrize("name", sorted(METHODS))
+def test_kept_span_is_never_split_by_a_block_boundary(name: str, span: tuple[int, int]) -> None:
+    m = METHODS[name]
+    blob = m.write(INNER, _BIG, m.checksums(_BIG), 0, keep=span)
+    start, end = span
+    assert _BIG[start:end] in blob

@@ -52,3 +52,11 @@ def test_build_is_deterministic() -> None:
 def test_build_rejects_unknown_method() -> None:
     with pytest.raises(ValueError):
         build(("gz", "bz2"))
+
+
+# These orders put a CAB layer around more than 32 KiB, so a block boundary would fall inside
+# the copy of ouroboros.zip unless the writer steers around it.
+@pytest.mark.parametrize("seed", [4, 6, 7])
+def test_builds_when_a_block_boundary_would_cut_the_zip(seed: int) -> None:
+    cycle = build(choose_order(seed=seed))
+    assert len(cycle.files) == len(choose_order(seed=seed)) + 1

@@ -26,7 +26,7 @@ def test_walks_every_method_back_to_an_identical_zip(tmp_path: Path) -> None:
     for name, _ in cycle.files:
         assert "$ " in text and f"./{name}" in text, name
     for command in ("unzip", "gzip -d -k -v", "7z x -bb1", "unxz -k -v", "tar -xvf", "zstd -d", "lz4 -d",
-                    "dpkg-deb -X", "cabextract", "unar -D", "arc x"):  # fmt: skip
+                    "dpkg-deb -X", "cabextract", "unar -D", "arc x", "brotli -d -v", "mcopy -v"):  # fmt: skip
         assert f"$ {command}" in text, command
     assert "$ unzip ./ouroboros.zip" in text  # no -d when the member is the next layer
     assert "inflating: ouroboros.arc.gz" in text  # each tool's own output is shown

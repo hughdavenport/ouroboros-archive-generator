@@ -101,10 +101,17 @@ class _Chain:
         data = zip_bytes
         files: list[bytes] = [b""] * len(self.order)
         payloads: list[bytes] = [b""] * len(self.order)
+        at = 0  # where the copy of ouroboros.zip sits in ``data``
         for i in reversed(range(len(self.order))):
             payloads[i] = data
-            data = self.methods[i].write(self.members[i], data, fields[i], padding if i == self.host else 0)
+            keep = (at, at + len(zip_bytes))  # block boundaries must not cut the zip
+            data = self.methods[i].write(
+                self.members[i], data, fields[i], padding if i == self.host else 0, keep
+            )
             files[i] = data
+            at = data.find(zip_bytes)
+            if at < 0:
+                raise ValueError(f"{self.order[i]} did not store ouroboros.zip verbatim")
         return files, payloads
 
     def zip_member(self, zip_bytes: bytes, fields: list[tuple[int, ...]], padding: int) -> bytes:

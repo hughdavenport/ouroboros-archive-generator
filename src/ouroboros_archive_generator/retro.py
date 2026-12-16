@@ -8,7 +8,7 @@ import struct
 import zlib
 
 from ouroboros_archive_generator.checksums import crc16_arc
-from ouroboros_archive_generator.formats import DOS_DATE, DOS_TIME, MTIME, check_padding
+from ouroboros_archive_generator.formats import DOS_DATE, DOS_TIME, MTIME, Span, check_padding, split_blocks
 
 
 def _short_name(name: str, limit: int = 12) -> bytes:
@@ -114,7 +114,7 @@ CAB_MIN_PADDING = 4  # cbCFHeader, cbCFFolder, cbCFData with no reserved bytes
 _CAB_BLOCK = 32768
 
 
-def cab_stored(name: str, data: bytes, padding: int = 0) -> bytes:
+def cab_stored(name: str, data: bytes, padding: int = 0, keep: Span | None = None) -> bytes:
     """A Microsoft Cabinet with one uncompressed folder. Data block checksums are 0 (not checked).
 
     ``padding`` grows the header by that many bytes using the cabinet's reserved area.
@@ -125,7 +125,7 @@ def cab_stored(name: str, data: bytes, padding: int = 0) -> bytes:
     folder_at = 36 + len(reserve)
     file_at = folder_at + 8
     data_at = file_at + 16 + len(raw)
-    chunks = [data[i : i + _CAB_BLOCK] for i in range(0, len(data), _CAB_BLOCK)]
+    chunks = split_blocks(data, _CAB_BLOCK, keep)
     blocks = b"".join(struct.pack("<IHH", 0, len(c), len(c)) + c for c in chunks)
     header = struct.pack(
         "<4sIIIIIBBHHHHH",
@@ -207,3 +207,117 @@ def arc_archive(name: str, data: bytes, crc: int) -> bytes:
     header = b"\x1a\x02" + raw.ljust(13, b"\x00")
     header += struct.pack("<IHHHI", len(data), DOS_DATE, DOS_TIME, crc, len(data))
     return header + data + b"\x1a\x00"
+
+
+_SECTOR = 512
+_FAT_MEDIA = 0xF8
+_FAT12_MAX_CLUSTERS = 4084  # one more and readers take the volume for FAT16
+_ROOT_ENTRIES = _SECTOR // 32  # a single root-directory sector
+_LFN_CHARS = 13
+
+
+def _fat12_table(clusters: int, file_clusters: int) -> bytes:
+    """A FAT12 table: the two reserved entries, then the file's chain through clusters 2, 3, ..."""
+    values = [0xF00 | _FAT_MEDIA, 0xFFF]
+    values += [c + 1 for c in range(2, 2 + file_clusters - 1)] + ([0xFFF] if file_clusters else [])
+    values += [0] * (clusters + 2 - len(values))
+    table = bytearray((len(values) * 3 + 1) // 2)
+    for i, value in enumerate(values):
+        at = i * 3 // 2
+        if i % 2 == 0:
+            table[at] = value & 0xFF
+            table[at + 1] |= value >> 8
+        else:
+            table[at] |= (value & 0x0F) << 4
+            table[at + 1] = value >> 4
+    return bytes(table)
+
+
+def _fat_short_name(name: str) -> bytes:
+    """An 8.3 alias for ``name``, such as OUROBO~1ZST, for readers without long-name support."""
+
+    def clean(part: str) -> str:
+        return "".join(c for c in part.upper() if c.isascii() and (c.isalnum() or c in "_-"))
+
+    stem, _, ext = name.rpartition(".") if "." in name else (name, "", "")
+    base = clean(stem.split(".")[0])[:6] or "FILE"
+    return f"{base}~1".ljust(8).encode("ascii") + clean(ext)[:3].ljust(3).encode("ascii")
+
+
+def _lfn_entries(name: str, short: bytes) -> bytes:
+    """VFAT long-name entries for ``name``, last part first, as they sit before the 8.3 entry."""
+    checksum = 0
+    for byte in short:
+        checksum = (((checksum & 1) << 7) + (checksum >> 1) + byte) & 0xFF
+    units = name.encode("utf-16-le")
+    chars = [units[i : i + 2] for i in range(0, len(units), 2)]
+    parts = [chars[i : i + _LFN_CHARS] for i in range(0, len(chars), _LFN_CHARS)]
+    entries = []
+    for number, part in enumerate(parts, start=1):
+        filled = part + ([b"\x00\x00"] if len(part) < _LFN_CHARS else [])
+        raw = b"".join(filled).ljust(2 * _LFN_CHARS, b"\xff")
+        order = number | (0x40 if number == len(parts) else 0)
+        entries.append(
+            struct.pack("<B10sBBB12sH4s", order, raw[:10], 0x0F, 0, checksum, raw[10:22], 0, raw[22:])
+        )
+    return b"".join(reversed(entries))
+
+
+def fat_image(name: str, data: bytes) -> bytes:
+    """A FAT12 disk image holding one file in contiguous 512-byte clusters. FAT has no checksums."""
+    file_clusters = -(-len(data) // _SECTOR)
+    clusters = max(file_clusters, 1)  # a volume needs a data area, even for an empty file
+    if clusters > _FAT12_MAX_CLUSTERS:
+        raise ValueError(f"{len(data)} bytes is more than a FAT12 volume of 512-byte clusters holds")
+    short = _fat_short_name(name)
+    lfn = _lfn_entries(name, short)
+    if len(lfn) // 32 + 1 > _ROOT_ENTRIES:
+        raise ValueError(f"{name!r} needs more directory entries than one root sector holds")
+
+    table = _fat12_table(clusters, file_clusters)
+    fat_sectors = -(-len(table) // _SECTOR)
+    total = 1 + 2 * fat_sectors + 1 + clusters
+    boot = bytearray(_SECTOR)
+    boot[:62] = struct.pack(
+        "<3s8sHBHBHHBHHHIIBBBI11s8s",
+        b"\xeb\x3c\x90",
+        b"MSWIN4.1",
+        _SECTOR,  # bytes per sector
+        1,  # sectors per cluster
+        1,  # reserved sectors: just this one
+        2,  # FATs
+        _ROOT_ENTRIES,
+        total,
+        _FAT_MEDIA,
+        fat_sectors,
+        1,  # sectors per track: geometry is irrelevant to an image, and 1 divides any size
+        1,  # heads
+        0,  # hidden sectors
+        0,  # 32-bit total sectors, unused
+        0x80,  # drive number
+        0,
+        0x29,  # extended boot signature: the next three fields are present
+        0x20260101,  # volume serial number
+        b"NO NAME    ",  # no volume label
+        b"FAT12   ",
+    )
+    boot[510:] = b"\x55\xaa"
+    fat = table.ljust(fat_sectors * _SECTOR, b"\x00")
+    entry = struct.pack(
+        "<11sBBBHHHHHHHI",
+        short,
+        0x20,  # archive
+        0,
+        0,
+        DOS_TIME,  # created
+        DOS_DATE,
+        DOS_DATE,  # last accessed
+        0,  # high half of the first cluster: always 0 on FAT12
+        DOS_TIME,  # written
+        DOS_DATE,
+        2 if file_clusters else 0,  # first cluster
+        len(data),
+    )
+    root = (lfn + entry).ljust(_SECTOR, b"\x00")
+    body = data.ljust(clusters * _SECTOR, b"\x00")
+    return bytes(boot) + fat + fat + root + body

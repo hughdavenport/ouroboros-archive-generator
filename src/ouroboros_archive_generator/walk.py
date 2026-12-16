@@ -41,6 +41,7 @@ _TOOLS: dict[str, _Tool] = {
     "zst": _Tool("zstd", lambda i: ["zstd", "-d", "-k", i]),
     "cpio": _Tool("cpio", lambda i: ["cpio", "-i", "-v", "-F", i]),
     "lz4": _Tool("lz4", lambda i: ["lz4", "-d", "-m", "-v", i]),
+    "br": _Tool("brotli", lambda i: ["brotli", "-d", "-v", i]),
     "a": _Tool("binutils", lambda i: ["ar", "xv", i]),
     "lzo": _Tool("lzop", lambda i: ["lzop", "-d", "-v", i]),
     "deb": _Tool("dpkg", lambda i: ["dpkg-deb", "-X", i, "."]),
@@ -48,6 +49,7 @@ _TOOLS: dict[str, _Tool] = {
     "arj": _Tool("arj", lambda i: ["arj", "x", "-y", i]),
     "rar": _Tool("unrar", lambda i: ["unrar", "x", i]),
     "cab": _Tool("cabextract", lambda i: ["cabextract", i]),
+    "img": _Tool("mtools", lambda i: ["mcopy", "-v", "-i", i, "::*", "."]),
     "zoo": _Tool("unar", lambda i: ["unar", "-D", i]),
     "arc": _Tool("arc", lambda i: ["arc", "x", i]),  # not unar: it can mistake ARC for ARJ
 }

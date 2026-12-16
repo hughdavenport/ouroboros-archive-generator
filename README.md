@@ -1,6 +1,6 @@
 # ouroboros-archive-generator
 
-Builds an `ouroboros.zip` that passes through a chain of up to sixteen other archivers and compressors,
+Builds an `ouroboros.zip` that passes through a chain of up to eighteen other archive formats,
 in random order, and comes back to itself byte for byte:
 
 ```
@@ -10,7 +10,8 @@ seed 6
 ouroboros.zip -> ouroboros.cpio -> ouroboros.cab -> ouroboros.zoo -> ouroboros.rar.zst.lz4 -> ... -> ouroboros.zip.lzo -> ouroboros.zip
 ```
 
-The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, deb, lha, arj, rar, cab, zoo and arc.
+The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, br (brotli), deb, lha, arj, rar, cab,
+fat (a FAT12 disk image), zoo and arc.
 zip is always first, because it carries the quine.
 
 ```sh
@@ -31,8 +32,8 @@ A profile picks the set of methods to chain. `--disable-<method>` flags apply on
 |---|---|---|
 | `all` (default) | every method | the full tour |
 | `common` | gz, xz, tar, zst, 7z, rar | what most people meet: tarballs, 7-Zip and RAR downloads |
-| `unix` | gz, xz, tar, zst, lz4, lzo, cpio, ar, deb | Linux packaging and distro tooling |
-| `retro` | lha, arj, zoo, arc, cab, ar | the BBS and shareware era; ar (1971) gives ARC a name short enough to hold |
+| `unix` | gz, xz, tar, zst, lz4, lzo, br, cpio, ar, deb | Linux packaging and distro tooling |
+| `retro` | lha, arj, zoo, arc, cab, fat, ar | the BBS and shareware era, and the floppy disk; ar (1971) gives ARC a name short enough to hold |
 
 The `common` chain extracts with tools most machines already have, or can get easily: unzip,
 tar, gzip, xz, zstd, 7-Zip and unrar.
@@ -67,6 +68,8 @@ entries carry the full name.
   | arj | method 0 |
   | rar | RAR 5 store |
   | cab | no compression |
+  | br | uncompressed meta-blocks |
+  | fat | a FAT12 volume with the file in contiguous clusters and a VFAT long name |
   | zoo | no packing |
   | arc | method 2 |
   | tar, cpio, ar, deb | already stored |
@@ -131,6 +134,7 @@ Ubuntu package.
 | `*.zst` | `zstd -d -k ouroboros.cpio.zst` | input name minus `.zst` | zstd |
 | `ouroboros.cpio` | `cpio -i -v -F ouroboros.cpio` | `-v` | cpio |
 | `*.lz4` | `lz4 -d -m -v ouroboros.a.lz4` | input name minus `.lz4` | lz4 |
+| `*.br` | `brotli -d -v ouroboros.deb.br` | input name minus `.br` | brotli |
 | `ouroboros.a` | `ar xv ouroboros.a` | `v` | binutils |
 | `*.lzo` | `lzop -d -v ouroboros.deb.lzo` | `-v` | lzop |
 | `ouroboros.deb` | `dpkg-deb -X ouroboros.deb .` | `-X` (capital) | dpkg |
@@ -138,6 +142,7 @@ Ubuntu package.
 | `ouroboros.arj` | `arj x -y ouroboros.arj` | default | arj |
 | `ouroboros.rar` | `unrar x ouroboros.rar` | default | unrar |
 | `ouroboros.cab` | `cabextract ouroboros.cab` | default | cabextract |
+| `ouroboros.img` | `mcopy -v -i ouroboros.img '::*' .` | `-v` | mtools |
 | `ouroboros.zoo` | `unar -D ouroboros.zoo` | default | unar |
 | `ouroboros.arc` | `arc x ouroboros.arc` | default | arc |
 
@@ -153,6 +158,8 @@ A few of these need more than the obvious command:
 - **gz, xz and zstd:** `-k` keeps the input file (lz4 always does). You don't need it, but it lets you compare layers afterwards.
   With `-v`, gzip also prints `extra field of N bytes ignored`. That's expected: the field is the
   padding that holds the cycle's sizes together, and gzip skips it without error.
+- **img:** `::*` means every file on the image's root directory. Quote it so the shell leaves it
+  alone. `7z x ouroboros.img` reads the image too.
 - **deb:** `dpkg-deb -X` unpacks `data.tar`, which holds the next layer, and lists what it wrote
   (lower-case `-x` is silent). `ar xv ouroboros.deb` also works, but it leaves `data.tar` for you to
   extract.
@@ -224,8 +231,8 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy
 
 The end-to-end tests extract every layer with its real tool and fail if any tool writes to
 stderr or prints a warning. The tools are unzip, gzip, 7z, xz, tar, zstd, cpio, lz4, ar, lzop,
-dpkg-deb, lha, arj, unrar, cabextract, unar (zoo) and arc. On Ubuntu:
+brotli, dpkg-deb, lha, arj, unrar, cabextract, mtools, unar (zoo) and arc. On Ubuntu:
 
 ```sh
-sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop lhasa arj unrar cabextract unar arc  # gzip, tar, dpkg are already there
+sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop brotli lhasa arj unrar cabextract mtools unar arc  # gzip, tar, dpkg are already there
 ```

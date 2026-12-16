@@ -15,6 +15,7 @@ EXTRACTORS: dict[str, list[list[str]]] = {
     "zst": [["zstd", "-d", "-q", "{}"]],
     "cpio": [["cpio", "-i", "--quiet", "-F", "{}"]],
     "lz4": [["lz4", "-d", "-q", "-m", "{}"]],
+    "br": [["brotli", "-d", "{}"]],
     "ar": [["ar", "x", "{}"]],
     "lzo": [["lzop", "-d", "{}"]],
     "deb": [["dpkg-deb", "-x", "{}", "."]],
@@ -22,6 +23,7 @@ EXTRACTORS: dict[str, list[list[str]]] = {
     "arj": [["arj", "x", "-y", "{}"]],
     "rar": [["unrar", "x", "-idq", "{}"]],
     "cab": [["cabextract", "-q", "{}"]],
+    "fat": [["mcopy", "-i", "{}", "::*", "."]],
     "zoo": [["unar", "-q", "-D", "{}"]],
     "arc": [["arc", "x", "{}"], ["unar", "-q", "-D", "{}"]],
 }
@@ -29,7 +31,7 @@ EXTRACTORS: dict[str, list[list[str]]] = {
 EXTENSION_METHOD = {
     "zip": "zip", "gz": "gz", "7z": "7z", "xz": "xz", "tar": "tar", "zst": "zst", "cpio": "cpio",
     "lz4": "lz4", "a": "ar", "lzo": "lzo", "deb": "deb", "lzh": "lha", "arj": "arj", "rar": "rar",
-    "cab": "cab", "zoo": "zoo", "arc": "arc",
+    "cab": "cab", "zoo": "zoo", "arc": "arc", "br": "br", "img": "fat",
 }  # fmt: skip
 
 
