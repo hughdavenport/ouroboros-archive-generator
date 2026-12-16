@@ -25,10 +25,14 @@ def test_walks_every_method_back_to_an_identical_zip(tmp_path: Path) -> None:
     text = out.getvalue()
     for name, _ in cycle.files:
         assert "$ " in text and f"./{name}" in text, name
-    for command in ("unzip", "gzip -d -k -v", "7z x -bb1", "xz -dc", "tar -xvf", "zstd -d", "lz4 -d",
+    for command in ("unzip", "gzip -d -k -v", "7z x -bb1", "unxz -k -v", "tar -xvf", "zstd -d", "lz4 -d",
                     "dpkg-deb -X", "cabextract", "unar -D", "arc x"):  # fmt: skip
         assert f"$ {command}" in text, command
-    assert "inflating: unzipped/ouroboros.arc.gz" in text  # each tool's own output is shown
+    assert "$ unzip ./ouroboros.zip" in text  # no -d when the member is the next layer
+    assert "inflating: ouroboros.arc.gz" in text  # each tool's own output is shown
+    # every command names only its input; each tool works out its output name
+    assert "$ zstd -d -k ./ouroboros.cpio.zst\n" in text
+    assert "$ lz4 -d -m -v ./ouroboros.a.lz4\n" in text
     assert text.rstrip().endswith("identical to the start")
 
 
@@ -74,7 +78,7 @@ def test_member_names_starting_with_a_dash_are_not_options(tmp_path: Path) -> No
         tf.addfile(info, io.BytesIO(payload))
     out = io.StringIO()
     walk(_write(tmp_path, "dash.tar", inner.getvalue()), out=out)
-    assert "$ unzip -d unzipped ./-rf.zip" in out.getvalue()
+    assert "$ unzip ./-rf.zip" in out.getvalue()
 
 
 def test_stops_after_max_steps(tmp_path: Path) -> None:
@@ -92,3 +96,10 @@ def test_command_line(tmp_path: Path, args: list[str]) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "$ gzip -d -k -v ./ouroboros.7z.gz" in proc.stdout
     assert proc.stdout.rstrip().endswith("identical to the start")
+
+
+def test_a_zip_that_contains_itself_is_unzipped_aside(tmp_path: Path) -> None:
+    out = io.StringIO()
+    assert walk(_write(tmp_path, "ouroboros.zip", build(()).zip), out=out) == 0
+    assert "$ unzip -d unzipped ./ouroboros.zip" in out.getvalue()
+    assert out.getvalue().rstrip().endswith("identical to the start")

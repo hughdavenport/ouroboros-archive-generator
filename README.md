@@ -104,20 +104,22 @@ The extractors themselves still parse untrusted input, so their own bugs are not
 
 For walking by hand:
 
-Each command extracts into the current directory and prints the name of the file it wrote,
-or names it in the command itself. The tests run the same tools, quietly. The last column is the
+Each command takes only the file to extract, so you can paste it with any layer's name.
+It extracts into the current directory and works out the output name itself. Most tools print
+that name. xz, zstd and lz4 print only the input name, and their output is that name minus the
+extension. The tests run the same tools, quietly. The last column is the
 Ubuntu package.
 
 | File | Command | Shows the output name by | Package |
 |---|---|---|---|
-| `ouroboros.zip` | `unzip -d unzipped ouroboros.zip` | default | unzip |
+| `ouroboros.zip` | `unzip ouroboros.zip` | default | unzip |
 | `*.gz` | `gzip -d -k -v ouroboros.7z.gz` | `-v` | gzip |
 | `ouroboros.7z` | `7z x -bb1 ouroboros.7z` | `-bb1` | 7zip |
-| `*.xz` | `xz -dc ouroboros.zip.xz > ouroboros.zip` | the command | xz-utils |
+| `*.xz` | `unxz -k -v ouroboros.zip.xz` | input name minus `.xz` | xz-utils |
 | `ouroboros.tar` | `tar -xvf ouroboros.tar` | `-v` | tar |
-| `*.zst` | `zstd -d ouroboros.cpio.zst -o ouroboros.cpio` | the command | zstd |
+| `*.zst` | `zstd -d -k ouroboros.cpio.zst` | input name minus `.zst` | zstd |
 | `ouroboros.cpio` | `cpio -i -v -F ouroboros.cpio` | `-v` | cpio |
-| `*.lz4` | `lz4 -d ouroboros.a.lz4 ouroboros.a` | the command | lz4 |
+| `*.lz4` | `lz4 -d -m -v ouroboros.a.lz4` | input name minus `.lz4` | lz4 |
 | `ouroboros.a` | `ar xv ouroboros.a` | `v` | binutils |
 | `*.lzo` | `lzop -d -v ouroboros.deb.lzo` | `-v` | lzop |
 | `ouroboros.deb` | `dpkg-deb -X ouroboros.deb .` | `-X` (capital) | dpkg |
@@ -130,15 +132,14 @@ Ubuntu package.
 
 A few of these need more than the obvious command:
 
-- **zip:** normally, plain `unzip ouroboros.zip` is fine: the member is the next layer, such as
-  `ouroboros.arc.gz`. The exception is a run with every method disabled. Then the zip contains
-  itself, as a member called `ouroboros.zip`, and extracting it in place would overwrite the
-  archive while unzip is reading it. `-d unzipped` avoids that, so the table and `ouroboros-walk`
-  always use it.
-- **xz, zstd and lz4:** these print only the input name, even with `-v`, so the commands name the
-  output instead. If you give lz4 no output name it writes to stdout whenever stdout isn't a
-  terminal, such as in a script; `-m` makes it derive the name from the input instead.
-- **gz:** `-k` keeps the input file. You don't need it, but it lets you compare layers afterwards.
+- **zip:** the member is the next layer, such as `ouroboros.arc.gz`, except in a run with every
+  method disabled. Then the zip contains itself, as a member called `ouroboros.zip`, and
+  extracting it in place would overwrite the archive while unzip is reading it. Use
+  `unzip -d unzipped ouroboros.zip` for that one. `ouroboros-walk` switches to it by itself.
+- **xz:** `unxz` is `xz -d`.
+- **lz4:** use `-m`. Without it, and with no output name, lz4 writes to stdout whenever stdout
+  isn't a terminal, such as in a script. `-m` makes it derive the name from the input instead.
+- **gz, xz and zstd:** `-k` keeps the input file (lz4 always does). You don't need it, but it lets you compare layers afterwards.
   With `-v`, gzip also prints `extra field of N bytes ignored`. That's expected: the field is the
   padding that holds the cycle's sizes together, and gzip skips it without error.
 - **deb:** `dpkg-deb -X` unpacks `data.tar`, which holds the next layer, and lists what it wrote
@@ -150,8 +151,9 @@ A few of these need more than the obvious command:
   `ouroboros.arc` as an ARJ archive and extracts the wrong member. unar is fine for
   `ouroboros.zoo`, which has no native Ubuntu extractor.
 
-To check that you got back where you started, compare the last ouroboros.zip with the first, for
-example `cmp out/ouroboros.zip unzipped/ouroboros.zip`. `cmp` prints nothing when the files are identical.
+To check that you got back where you started, compare the last ouroboros.zip with the first
+using `cmp`, which prints nothing when the files are identical. Extract each step in its own
+directory, so the zip that comes back doesn't land on top of the one you started with.
 
 ## Caution
 

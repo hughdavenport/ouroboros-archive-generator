@@ -5,7 +5,8 @@ produce exactly one regular file. The walk ends when a file with the starting na
 and reports whether it is byte for byte the file it started from.
 
 The files walked may come from anyone, so tools run without a shell, file names are passed as
-``./name`` so none can pass for an option, and every step has a time limit and a size limit.
+``./name`` so none can pass for an option, no tool can stop to ask a question, and every step has a
+time limit and a size limit.
 """
 
 import argparse
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,34 +29,41 @@ STEP_TIMEOUT = 60  # seconds
 @dataclass(frozen=True)
 class _Tool:
     package: str
-    argv: Callable[[str, str], list[str]]  # (input, output) -> argv; output is "" for archives
-    stream: bool = False  # output name is the input name minus the extension
-    to_stdout: bool = False  # the tool writes the output to stdout
+    argv: Callable[[str], list[str]]  # input name -> argv; each tool names its own output
 
 
 _TOOLS: dict[str, _Tool] = {
-    "zip": _Tool("unzip", lambda i, o: ["unzip", "-d", "unzipped", i]),
-    "gz": _Tool("gzip", lambda i, o: ["gzip", "-d", "-k", "-v", i], stream=True),
-    "7z": _Tool("7zip", lambda i, o: ["7z", "x", "-bb1", i]),
-    "xz": _Tool("xz-utils", lambda i, o: ["xz", "-dc", i], stream=True, to_stdout=True),
-    "tar": _Tool("tar", lambda i, o: ["tar", "-xvf", i]),
-    "zst": _Tool("zstd", lambda i, o: ["zstd", "-d", i, "-o", o], stream=True),
-    "cpio": _Tool("cpio", lambda i, o: ["cpio", "-i", "-v", "-F", i]),
-    "lz4": _Tool("lz4", lambda i, o: ["lz4", "-d", i, o], stream=True),
-    "a": _Tool("binutils", lambda i, o: ["ar", "xv", i]),
-    "lzo": _Tool("lzop", lambda i, o: ["lzop", "-d", "-v", i], stream=True),
-    "deb": _Tool("dpkg", lambda i, o: ["dpkg-deb", "-X", i, "."]),
-    "lzh": _Tool("lhasa", lambda i, o: ["lha", "x", i]),
-    "arj": _Tool("arj", lambda i, o: ["arj", "x", "-y", i]),
-    "rar": _Tool("unrar", lambda i, o: ["unrar", "x", i]),
-    "cab": _Tool("cabextract", lambda i, o: ["cabextract", i]),
-    "zoo": _Tool("unar", lambda i, o: ["unar", "-D", i]),
-    "arc": _Tool("arc", lambda i, o: ["arc", "x", i]),  # not unar: it can mistake ARC for ARJ
+    "zip": _Tool("unzip", lambda i: ["unzip", i]),
+    "gz": _Tool("gzip", lambda i: ["gzip", "-d", "-k", "-v", i]),
+    "7z": _Tool("7zip", lambda i: ["7z", "x", "-bb1", i]),
+    "xz": _Tool("xz-utils", lambda i: ["unxz", "-k", "-v", i]),
+    "tar": _Tool("tar", lambda i: ["tar", "-xvf", i]),
+    "zst": _Tool("zstd", lambda i: ["zstd", "-d", "-k", i]),
+    "cpio": _Tool("cpio", lambda i: ["cpio", "-i", "-v", "-F", i]),
+    "lz4": _Tool("lz4", lambda i: ["lz4", "-d", "-m", "-v", i]),
+    "a": _Tool("binutils", lambda i: ["ar", "xv", i]),
+    "lzo": _Tool("lzop", lambda i: ["lzop", "-d", "-v", i]),
+    "deb": _Tool("dpkg", lambda i: ["dpkg-deb", "-X", i, "."]),
+    "lzh": _Tool("lhasa", lambda i: ["lha", "x", i]),
+    "arj": _Tool("arj", lambda i: ["arj", "x", "-y", i]),
+    "rar": _Tool("unrar", lambda i: ["unrar", "x", i]),
+    "cab": _Tool("cabextract", lambda i: ["cabextract", i]),
+    "zoo": _Tool("unar", lambda i: ["unar", "-D", i]),
+    "arc": _Tool("arc", lambda i: ["arc", "x", i]),  # not unar: it can mistake ARC for ARJ
 }
 
 
 class _StepError(Exception):
     pass
+
+
+def _contains_itself(path: Path) -> bool:
+    """Whether a zip holds a member with its own name, which unzip in place would write over it."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return path.name in zf.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return False  # let unzip say what is wrong with it
 
 
 def _extract(path: Path, workdir: Path, out: TextIO) -> Path:
@@ -63,24 +72,17 @@ def _extract(path: Path, workdir: Path, out: TextIO) -> Path:
     tool = _TOOLS.get(ext)
     if tool is None:
         raise _StepError(f"{path.name}: no extractor for this file type")
-    argv = tool.argv(f"./{path.name}", f"./{path.name[: -len(ext) - 1]}" if tool.stream else "")
+    argv = tool.argv(f"./{path.name}")
+    if ext == "zip" and _contains_itself(path):
+        argv[1:1] = ["-d", "unzipped"]
     if shutil.which(argv[0]) is None:
         raise _StepError(f"{argv[0]} is not installed (Ubuntu package: {tool.package})")
-    shown = " ".join(argv)
-    if tool.to_stdout:
-        shown += f" > ./{path.name[: -len(ext) - 1]}"
-    print(f"$ {shown}", file=out)
+    print(f"$ {' '.join(argv)}", file=out)
 
-    if tool.to_stdout:
-        with open(workdir / path.name[: -len(ext) - 1], "xb") as sink:
-            proc = subprocess.run(argv, cwd=workdir, stdout=sink, stderr=subprocess.PIPE,
-                                  timeout=STEP_TIMEOUT, check=False)  # fmt: skip
-        output = proc.stderr
-    else:
-        proc = subprocess.run(argv, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=STEP_TIMEOUT, check=False)  # fmt: skip
-        output = proc.stdout
-    for line in output.decode(errors="replace").replace("\r", "\n").splitlines():
+    # No stdin: a tool that would stop to ask (unzip before overwriting, say) fails instead.
+    proc = subprocess.run(argv, cwd=workdir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=STEP_TIMEOUT, check=False)  # fmt: skip
+    for line in proc.stdout.decode(errors="replace").replace("\r", "\n").splitlines():
         if line.strip():
             print(f"    {line.rstrip()}", file=out)
     if proc.returncode != 0:
