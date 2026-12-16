@@ -85,6 +85,48 @@ It extracts each layer in a fresh temporary directory, using the commands below,
 every command with that tool's output. It stops when a file with the starting name comes back,
 then compares the bytes. It exits 0 if they match and 1 otherwise, including when a step fails.
 
+Here is a walk of a short chain, made with `--seed 2` and every method disabled except gz, xz,
+tar, zst and ar:
+
+```
+$ uv run ouroboros-walk out/ouroboros.zip
+
+step 1: ouroboros.zip
+$ unzip ./ouroboros.zip
+    Archive:  ./ouroboros.zip
+      inflating: ouroboros.tar.xz.zst
+  -> ouroboros.tar.xz.zst (4,896 bytes)
+
+step 2: ouroboros.tar.xz.zst
+$ zstd -d -k ./ouroboros.tar.xz.zst
+    ./ouroboros.tar.xz.zst: 4660 bytes
+  -> ouroboros.tar.xz (4,660 bytes)
+
+step 3: ouroboros.tar.xz
+$ unxz -k -v ./ouroboros.tar.xz
+    ./ouroboros.tar.xz: 4,660 B / 4,608 B = 1.011
+  -> ouroboros.tar (4,608 bytes)
+
+step 4: ouroboros.tar
+$ tar -xvf ./ouroboros.tar
+    ouroboros.a.gz
+  -> ouroboros.a.gz (2,813 bytes)
+
+step 5: ouroboros.a.gz
+$ gzip -d -k -v ./ouroboros.a.gz
+    ./ouroboros.a.gz:    -0.2% -- created ./ouroboros.a
+  -> ouroboros.a (2,778 bytes)
+
+step 6: ouroboros.a
+$ ar xv ./ouroboros.a
+    x - ouroboros.zip
+  -> ouroboros.zip (2,710 bytes)
+
+back to ouroboros.zip after 6 steps, sha256 7c94c308b3f4af8af1b150403311102263c61f5556c5786fbd9f1109975722a3: identical to the start
+```
+
+Each step shows the command, the tool's own output (indented), and the file it produced.
+
 The walker is safe to point at files you didn't make:
 - tools run without a shell;
 - file names are passed as `./name`, so a name starting with `-` can't pass for an option;
