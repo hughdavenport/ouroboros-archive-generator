@@ -5,6 +5,7 @@ in random order, and comes back to itself byte for byte:
 
 ```
 $ uv run ouroboros-archive-generator --seed 6 --all-layers out/
+profile all
 seed 6
 ouroboros.zip -> ouroboros.cpio -> ouroboros.cab -> ouroboros.zoo -> ouroboros.rar.zst.lz4 -> ... -> ouroboros.zip.lzo -> ouroboros.zip
 ```
@@ -15,10 +16,26 @@ zip is always first, because it carries the quine.
 ```sh
 uv run ouroboros-archive-generator out/                 # every method, random order; prints the seed
 uv run ouroboros-archive-generator --seed 42 out/       # reproducible order
+uv run ouroboros-archive-generator --profile common out/   # only formats most people meet
 uv run ouroboros-archive-generator --fixed-order out/   # gz -> arc -> 7z -> xz -> tar -> ... -> zoo
 uv run ouroboros-archive-generator --disable-rar --disable-deb out/   # leave methods out
 uv run ouroboros-archive-generator --all-layers out/    # also write every intermediate file
 ```
+
+### Profiles
+
+A profile picks the set of methods to chain. `--disable-<method>` flags apply on top, so
+`--profile common --disable-rar` leaves out RAR, for example.
+
+| Profile | Methods (zip is always there too) | For |
+|---|---|---|
+| `all` (default) | every method | the full tour |
+| `common` | gz, xz, tar, zst, 7z, rar | what most people meet: tarballs, 7-Zip and RAR downloads |
+| `unix` | gz, xz, tar, zst, lz4, lzo, cpio, ar, deb | Linux packaging and distro tooling |
+| `retro` | lha, arj, zoo, arc, cab, ar | the BBS and shareware era; ar (1971) gives ARC a name short enough to hold |
+
+The `common` chain extracts with tools most machines already have, or can get easily: unzip,
+tar, gzip, xz, zstd, 7-Zip and unrar.
 
 Stream methods name their output after their input (`ouroboros.7z` becomes `ouroboros.7z.gz`). Archive
 methods are called `ouroboros.<ext>` and hold their input as a named member. With every method

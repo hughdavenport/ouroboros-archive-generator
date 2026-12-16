@@ -99,6 +99,17 @@ METHODS: dict[str, Method] = {m.name: m for m in _ALL}
 CANONICAL_ORDER: tuple[str, ...] = tuple(m.name for m in _ALL)
 PADDING_HOSTS = frozenset(name for name, m in METHODS.items() if m.min_padding is not None)
 
+# Named sets of methods to chain. zip is always in the chain, so it is never listed.
+PROFILES: dict[str, frozenset[str]] = {
+    "all": frozenset(CANONICAL_ORDER),
+    # What most people meet: tarballs, plus 7-Zip and RAR downloads.
+    "common": frozenset({"gz", "xz", "tar", "zst", "7z", "rar"}),
+    # Linux packaging and distro tooling.
+    "unix": frozenset({"gz", "xz", "tar", "zst", "lz4", "lzo", "cpio", "ar", "deb"}),
+    # The BBS and shareware era. ar (1971) gives ARC a short enough name to wrap.
+    "retro": frozenset({"lha", "arj", "zoo", "arc", "cab", "ar"}),
+}
+
 
 def chain_names(order: Iterable[str]) -> list[str]:
     """File names round the cycle: ouroboros.zip, then the file each method in ``order`` produces."""
@@ -141,6 +152,17 @@ def _with_arc_placed(order: tuple[str, ...]) -> tuple[str, ...]:
     return (*rest[:at], "arc", *rest[at:])
 
 
+def _with_host_first(order: tuple[str, ...]) -> tuple[str, ...]:
+    """``order``, with the first padding host that keeps every name within its limits moved to the front."""
+    if not order or order[0] in PADDING_HOSTS:
+        return order
+    for host in (name for name in order if name in PADDING_HOSTS):
+        candidate = (host, *(name for name in order if name != host))
+        if _fits(candidate):
+            return candidate
+    return order
+
+
 def choose_order(enabled: Iterable[str] | None = None, seed: int | None = None) -> tuple[str, ...]:
     """The methods to chain, in order. Without a seed, canonical order; with one, a shuffle.
 
@@ -158,7 +180,7 @@ def choose_order(enabled: Iterable[str] | None = None, seed: int | None = None) 
         )
     order = _with_arc_placed(tuple(name for name in CANONICAL_ORDER if name in chosen))
     if seed is None:
-        return order
+        return _with_host_first(order)
     rng = random.Random(seed)
     want_host = bool(chosen & PADDING_HOSTS)
     shuffled = list(order)
