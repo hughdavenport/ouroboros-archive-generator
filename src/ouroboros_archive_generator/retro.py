@@ -201,11 +201,14 @@ def zoo_archive(name: str, data: bytes, crc: int) -> bytes:
     return header + entry + data + terminator
 
 
-def arc_archive(name: str, data: bytes, crc: int) -> bytes:
-    """A SEA ARC archive with one stored (method 2) member. ``crc`` is CRC-16/ARC; names 12 max."""
+def arc_archive(name: str, data: bytes, crc: int, tick: int = 0) -> bytes:
+    """A SEA ARC archive with one stored (method 2) member. ``crc`` is CRC-16/ARC; names 12 max.
+
+    ``tick`` moves the timestamp on by that many two-second steps.
+    """
     raw = _short_name(name)
     header = b"\x1a\x02" + raw.ljust(13, b"\x00")
-    header += struct.pack("<IHHHI", len(data), DOS_DATE, DOS_TIME, crc, len(data))
+    header += struct.pack("<IHHHI", len(data), DOS_DATE, DOS_TIME + tick, crc, len(data))
     return header + data + b"\x1a\x00"
 
 

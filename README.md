@@ -1,6 +1,6 @@
 # ouroboros-archive-generator
 
-Builds an `ouroboros.zip` that passes through a chain of up to eighteen other archive formats,
+Builds an `ouroboros.zip` that passes through a chain of up to twenty-one other archive formats,
 in random order, and comes back to itself byte for byte:
 
 ```
@@ -10,8 +10,9 @@ seed 6
 ouroboros.zip -> ouroboros.cpio -> ouroboros.cab -> ouroboros.zoo -> ouroboros.rar.zst.lz4 -> ... -> ouroboros.zip.lzo -> ouroboros.zip
 ```
 
-The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, br (brotli), deb, lha, arj, rar, cab,
-fat (a FAT12 disk image), zoo and arc.
+The methods are gz, 7z, xz, tar, zst, cpio, lz4, ar, lzo, br (brotli), deb, ext2 and squashfs
+(filesystem images), lha, arj, rar, pdf (a PDF with the next layer attached), cab, fat (a FAT12
+disk image), zoo and arc.
 zip is always first, because it carries the quine.
 
 ```sh
@@ -31,12 +32,12 @@ A profile picks the set of methods to chain. `--disable-<method>` flags apply on
 | Profile | Methods (zip is always there too) | For |
 |---|---|---|
 | `all` (default) | every method | the full tour |
-| `common` | gz, xz, tar, zst, 7z, rar | what most people meet: tarballs, 7-Zip and RAR downloads |
-| `unix` | gz, xz, tar, zst, lz4, lzo, br, cpio, ar, deb | Linux packaging and distro tooling |
+| `common` | gz, xz, tar, zst, 7z, rar, pdf | what most people meet: tarballs, 7-Zip and RAR downloads, and PDFs |
+| `unix` | gz, xz, tar, zst, lz4, lzo, br, cpio, ar, deb, ext2, squashfs | Linux packaging, distro tooling and filesystem images |
 | `retro` | lha, arj, zoo, arc, cab, fat, ar | the BBS and shareware era, and the floppy disk; ar (1971) gives ARC a name short enough to hold |
 
 The `common` chain extracts with tools most machines already have, or can get easily: unzip,
-tar, gzip, xz, zstd, 7-Zip and unrar.
+tar, gzip, xz, zstd, 7-Zip, unrar and poppler's pdfdetach.
 
 Stream methods name their output after their input (`ouroboros.7z` becomes `ouroboros.7z.gz`). Archive
 methods are called `ouroboros.<ext>` and hold their input as a named member. With every method
@@ -67,9 +68,12 @@ entries carry the full name.
   | lha | method `-lh0-` |
   | arj | method 0 |
   | rar | RAR 5 store |
+  | pdf | an embedded-file stream with no filter |
   | cab | no compression |
   | br | uncompressed meta-blocks |
   | fat | a FAT12 volume with the file in contiguous clusters and a VFAT long name |
+  | ext2 | an ext2 volume with the file in contiguous blocks |
+  | squashfs | a squashfs 4.0 image with nothing compressed |
   | zoo | no packing |
   | arc | method 2 |
   | tar, cpio, ar, deb | already stored |
@@ -92,6 +96,11 @@ entries carry the full name.
   zoo, arc (CRC-16) each cover data that contains all of these fields. Both CRCs are affine over
   GF(2), so the fields come from solving one linear system, with no brute force. Checksums that
   aren't linear (xxHash, Adler-32) are either left off or cover only headers.
+
+  One case needs an extra free bit. CRC-16's polynomial has `x + 1` as a factor, so a CRC-16's
+  parity is the parity of the data it covers, and in some orders ARC's comes out fixed and wrong.
+  LHA and ZOO avoid this because their header CRCs also cover the field. In those orders ARC's
+  timestamp moves on by one two-second tick, to 00:00:02, and that fixes the parity.
 
 ## Extracting each layer
 
@@ -138,9 +147,12 @@ Ubuntu package.
 | `ouroboros.a` | `ar xv ouroboros.a` | `v` | binutils |
 | `*.lzo` | `lzop -d -v ouroboros.deb.lzo` | `-v` | lzop |
 | `ouroboros.deb` | `dpkg-deb -X ouroboros.deb .` | `-X` (capital) | dpkg |
+| `ouroboros.ext2` | `7z x -bb1 ouroboros.ext2` | `-bb1` | 7zip |
+| `ouroboros.squashfs` | `unsquashfs -no-progress ouroboros.squashfs` | default | squashfs-tools |
 | `ouroboros.lzh` | `lha x ouroboros.lzh` | default | lhasa |
 | `ouroboros.arj` | `arj x -y ouroboros.arj` | default | arj |
 | `ouroboros.rar` | `unrar x ouroboros.rar` | default | unrar |
+| `ouroboros.pdf` | `pdfdetach -saveall ouroboros.pdf` | nothing: it is the one attachment | poppler-utils |
 | `ouroboros.cab` | `cabextract ouroboros.cab` | default | cabextract |
 | `ouroboros.img` | `mcopy -v -i ouroboros.img '::*' .` | `-v` | mtools |
 | `ouroboros.zoo` | `unar -D ouroboros.zoo` | default | unar |
@@ -160,6 +172,13 @@ A few of these need more than the obvious command:
   padding that holds the cycle's sizes together, and gzip skips it without error.
 - **img:** `::*` means every file on the image's root directory. Quote it so the shell leaves it
   alone. `7z x ouroboros.img` reads the image too.
+- **ext2:** 7-Zip reads ext2 without mounting it, and also writes the empty `lost+found`
+  directory that e2fsck expects. `debugfs -R "rdump / ." ouroboros.ext2` works too, but as a
+  normal user it complains that it can't change the files' owner.
+- **squashfs:** unsquashfs writes into `squashfs-root/`. Add `-d .` to extract into the current
+  directory instead (it then refuses to run if the directory isn't empty unless you also add `-f`).
+- **pdf:** `pdfdetach -list ouroboros.pdf` shows the attachment's name first, if you want to see it.
+  The PDF itself is one blank page; any PDF viewer with an attachments pane shows the file too.
 - **deb:** `dpkg-deb -X` unpacks `data.tar`, which holds the next layer, and lists what it wrote
   (lower-case `-x` is silent). `ar xv ouroboros.deb` also works, but it leaves `data.tar` for you to
   extract.
@@ -231,8 +250,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy
 
 The end-to-end tests extract every layer with its real tool and fail if any tool writes to
 stderr or prints a warning. The tools are unzip, gzip, 7z, xz, tar, zstd, cpio, lz4, ar, lzop,
-brotli, dpkg-deb, lha, arj, unrar, cabextract, mtools, unar (zoo) and arc. On Ubuntu:
+brotli, dpkg-deb, lha, arj, unrar, cabextract, mtools, unar (zoo), arc, pdfdetach and pdfinfo,
+unsquashfs, and e2fsck and debugfs. On Ubuntu:
 
 ```sh
-sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop brotli lhasa arj unrar cabextract mtools unar arc  # gzip, tar, dpkg are already there
+sudo apt install unzip 7zip xz-utils zstd cpio lz4 binutils lzop brotli lhasa arj unrar cabextract mtools unar arc poppler-utils squashfs-tools  # gzip, tar, dpkg, e2fsprogs are already there
 ```

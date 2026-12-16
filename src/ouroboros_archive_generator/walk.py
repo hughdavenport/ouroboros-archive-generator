@@ -49,6 +49,9 @@ _TOOLS: dict[str, _Tool] = {
     "arj": _Tool("arj", lambda i: ["arj", "x", "-y", i]),
     "rar": _Tool("unrar", lambda i: ["unrar", "x", i]),
     "cab": _Tool("cabextract", lambda i: ["cabextract", i]),
+    "ext2": _Tool("7zip", lambda i: ["7z", "x", "-bb1", i]),
+    "pdf": _Tool("poppler-utils", lambda i: ["pdfdetach", "-saveall", i]),
+    "squashfs": _Tool("squashfs-tools", lambda i: ["unsquashfs", "-no-progress", i]),
     "img": _Tool("mtools", lambda i: ["mcopy", "-v", "-i", i, "::*", "."]),
     "zoo": _Tool("unar", lambda i: ["unar", "-D", i]),
     "arc": _Tool("arc", lambda i: ["arc", "x", i]),  # not unar: it can mistake ARC for ARJ

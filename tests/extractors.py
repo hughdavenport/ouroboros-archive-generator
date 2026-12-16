@@ -23,6 +23,9 @@ EXTRACTORS: dict[str, list[list[str]]] = {
     "arj": [["arj", "x", "-y", "{}"]],
     "rar": [["unrar", "x", "-idq", "{}"]],
     "cab": [["cabextract", "-q", "{}"]],
+    "ext2": [["7z", "x", "{}"]],
+    "pdf": [["pdfdetach", "-saveall", "{}"]],
+    "squashfs": [["unsquashfs", "-no-progress", "-quiet", "{}"]],
     "fat": [["mcopy", "-i", "{}", "::*", "."]],
     "zoo": [["unar", "-q", "-D", "{}"]],
     "arc": [["arc", "x", "{}"], ["unar", "-q", "-D", "{}"]],
@@ -32,6 +35,7 @@ EXTENSION_METHOD = {
     "zip": "zip", "gz": "gz", "7z": "7z", "xz": "xz", "tar": "tar", "zst": "zst", "cpio": "cpio",
     "lz4": "lz4", "a": "ar", "lzo": "lzo", "deb": "deb", "lzh": "lha", "arj": "arj", "rar": "rar",
     "cab": "cab", "zoo": "zoo", "arc": "arc", "br": "br", "img": "fat",
+    "ext2": "ext2", "pdf": "pdf", "squashfs": "squashfs",
 }  # fmt: skip
 
 

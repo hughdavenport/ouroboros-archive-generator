@@ -33,3 +33,20 @@ def test_raises_when_no_fixed_point_exists() -> None:
     # f(x) = x ^ 1 has no fixed point.
     with pytest.raises(ValueError):
         solve_affine_fixed_point(lambda v: v ^ 1, 8)
+
+
+def test_free_bits_give_a_fixed_point_where_there_was_none() -> None:
+    # f(x, y) = x ^ 1 ^ y on the 8 fixed bits: no fixed point without y, but y = 1 makes every x one.
+    def f(packed: int) -> int:
+        return (packed & 0xFF) ^ 1 ^ (packed >> 8)
+
+    packed = solve_affine_fixed_point(f, 8, free_bits=8)
+    assert f(packed) == packed & 0xFF
+    assert packed >> 8 == 1
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_free_bits_are_ignored_by_a_map_that_already_has_a_fixed_point(seed: int) -> None:
+    cols, const = _affine_with_planted_fixed_point(64, seed)
+    packed = solve_affine_fixed_point(lambda v: _apply(cols, const, v & (1 << 64) - 1), 64, free_bits=32)
+    assert _apply(cols, const, packed & (1 << 64) - 1) == packed & (1 << 64) - 1

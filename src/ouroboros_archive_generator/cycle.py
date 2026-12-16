@@ -13,6 +13,7 @@ Two circular dependencies have to be closed:
   takes up the slack. The search is direct when that layer is the outermost one.
 * Checksums. CRC-16 and CRC-32 fields in several layers cover data that contains every field.
   Both CRCs are affine over GF(2), so the fields are found together by solving one linear system.
+  Some layers add free bits to that system, which may take any value.
 """
 
 import zlib
@@ -67,6 +68,8 @@ class _Chain:
                              for i in range(len(self.order)))  # fmt: skip
         self.host = next((i for i, m in enumerate(self.methods) if m.min_padding is not None), None)
         self.widths = (32, *(bits for m in self.methods for bits in m.checksum_bits))
+        self.nbits = sum(self.widths)
+        self.free_bits = sum(m.free_bits for m in self.methods)
         local, central = zip_parts(self.zip_member_name, 0, 0, 0)
         self.local_len, self.central_len = len(local), len(central)
 
@@ -75,7 +78,10 @@ class _Chain:
         return 0 if self.host is None else self.methods[self.host].min_padding or 0
 
     def split_fields(self, packed: int) -> tuple[int, list[tuple[int, ...]]]:
-        """Unpack the zip CRC and each layer's checksum fields from one bit vector."""
+        """Unpack the zip CRC and each layer's fields from one bit vector.
+
+        The checksum fields come first, in ``widths`` order; each layer's free bits follow them all.
+        """
         values = []
         for width in self.widths:
             values.append(packed & ((1 << width) - 1))
@@ -83,7 +89,9 @@ class _Chain:
         zip_crc, rest = values[0], values[1:]
         per_layer = []
         for m in self.methods:
-            per_layer.append(tuple(rest[: len(m.checksum_bits)]))
+            free = packed & ((1 << m.free_bits) - 1)
+            packed >>= m.free_bits
+            per_layer.append((*rest[: len(m.checksum_bits)], *((free,) if m.free_bits else ())))
             rest = rest[len(m.checksum_bits) :]
         return zip_crc, per_layer
 
@@ -184,7 +192,6 @@ def _layouts(chain: _Chain) -> Iterator[_Layout]:
 def build(order: Sequence[str]) -> Cycle:
     """The cycle ouroboros.zip -> one file per method in ``order`` -> ouroboros.zip, byte for byte."""
     chain = _Chain(order)
-    nbits = sum(chain.widths)
     for attempt, layout in enumerate(_layouts(chain)):
         if attempt >= _MAX_LAYOUT_ATTEMPTS:
             break
@@ -193,11 +200,11 @@ def build(order: Sequence[str]) -> Cycle:
             return chain.checksums(chain.assemble(layout, packed))
 
         try:
-            fields = solve_affine_fixed_point(residual, nbits)
+            fields = solve_affine_fixed_point(residual, chain.nbits, chain.free_bits)
         except ValueError:
-            continue  # this layout's checksum system is singular; another layout will differ
+            continue  # this layout's checksum system is singular; another layout may differ
         built = chain.assemble(layout, fields)
-        if chain.checksums(built) != fields:
+        if chain.checksums(built) != fields & ((1 << chain.nbits) - 1):
             raise AssertionError("checksum fixed point did not hold")
         _verify_quine(chain, built)
         return built.cycle

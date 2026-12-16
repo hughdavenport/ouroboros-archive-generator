@@ -19,7 +19,7 @@ def test_profiles_hold_only_known_methods() -> None:
 
 
 def test_common_is_what_most_people_meet() -> None:
-    assert sorted(PROFILES["common"]) == ["7z", "gz", "rar", "tar", "xz", "zst"]
+    assert sorted(PROFILES["common"]) == ["7z", "gz", "pdf", "rar", "tar", "xz", "zst"]
 
 
 @pytest.mark.parametrize("profile", sorted(PROFILES))

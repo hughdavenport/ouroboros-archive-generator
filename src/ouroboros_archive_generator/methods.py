@@ -20,6 +20,7 @@ from ouroboros_archive_generator.formats import (
     tar_wrap,
     xz_stored,
 )
+from ouroboros_archive_generator.pdf import pdf_attachment
 from ouroboros_archive_generator.retro import (
     CAB_MIN_PADDING,
     arc_archive,
@@ -37,7 +38,7 @@ from ouroboros_archive_generator.streams import (
     lzop_stored,
     zstd_raw,
 )
-from ouroboros_archive_generator.unix import ar_archive, cpio_newc, deb_package
+from ouroboros_archive_generator.unix import ar_archive, cpio_newc, deb_package, ext2_image, squashfs_image
 
 BASE_NAME = "ouroboros"
 ZIP_NAME = f"{BASE_NAME}.zip"
@@ -60,6 +61,9 @@ class Method:
     # Smallest number of filler bytes this method can add outside its payload, or None.
     min_padding: int | None = None
     max_member_name: int | None = None
+    # Bits the writer takes after the checksum fields, as one more field, that may hold any value.
+    # The cycle builder sets them only when the checksums have no solution without them.
+    free_bits: int = 0
 
     def file_name(self, inner: str) -> str:
         return f"{inner}.{self.ext}" if self.stream else f"{BASE_NAME}.{self.ext}"
@@ -71,6 +75,8 @@ class Method:
             raise ValueError(f"{self.name} cannot hold padding")
         if self.max_member_name is not None and len(member) > self.max_member_name:
             raise ValueError(f"{self.name} member names are at most {self.max_member_name} characters")
+        if self.free_bits and len(fields) == len(self.checksum_bits):
+            fields = (*fields, 0)  # free bits left out are zero
         return self.writer(member, payload, fields, padding, keep)
 
 
@@ -85,8 +91,10 @@ def _crc16(payload: bytes) -> Fields:
 _ALL = [
     Method("gz", "gz", True, lambda m, p, f, pad, keep: gzip_stored(p, f[0], pad, name=m, keep=keep),
            (32,), _crc32, GZIP_MIN_PADDING),
-    Method("arc", "arc", False, lambda m, p, f, pad, keep: arc_archive(m, p, f[0]), (16,), _crc16,
-           max_member_name=12),
+    # CRC-16/ARC's parity is the parity of the data it covers, and ARC, unlike LHA and ZOO, has no
+    # header CRC over its own field to vary it. One bit of timestamp stands in.
+    Method("arc", "arc", False, lambda m, p, f, pad, keep: arc_archive(m, p, f[0], f[1]), (16,), _crc16,
+           max_member_name=12, free_bits=1),
     Method("7z", "7z", False, lambda m, p, f, pad, keep: sevenzip_copy(m, p, pad),
            min_padding=SEVENZIP_MIN_PADDING),
     Method("xz", "xz", True, lambda m, p, f, pad, keep: xz_stored(p, keep)),
@@ -100,10 +108,13 @@ _ALL = [
     Method("lzo", "lzo", True, lambda m, p, f, pad, keep: lzop_stored(m, p, keep)),
     Method("br", "br", True, lambda m, p, f, pad, keep: brotli_stored(p, keep)),
     Method("deb", "deb", False, lambda m, p, f, pad, keep: deb_package(m, p)),
+    Method("ext2", "ext2", False, lambda m, p, f, pad, keep: ext2_image(m, p)),
+    Method("squashfs", "squashfs", False, lambda m, p, f, pad, keep: squashfs_image(m, p)),
     Method("lha", "lzh", False, lambda m, p, f, pad, keep: lha_level2(m, p, f[0]), (16,), _crc16),
     Method("arj", "arj", False, lambda m, p, f, pad, keep: arj_archive(f"{BASE_NAME}.arj", m, p, f[0]),
            (32,), _crc32),
     Method("rar", "rar", False, lambda m, p, f, pad, keep: rar5_archive(m, p, f[0]), (32,), _crc32),
+    Method("pdf", "pdf", False, lambda m, p, f, pad, keep: pdf_attachment(m, p)),
     Method("cab", "cab", False, lambda m, p, f, pad, keep: cab_stored(m, p, pad, keep),
            min_padding=CAB_MIN_PADDING),
     Method("fat", "img", False, lambda m, p, f, pad, keep: fat_image(m, p)),
@@ -117,10 +128,10 @@ PADDING_HOSTS = frozenset(name for name, m in METHODS.items() if m.min_padding i
 # Named sets of methods to chain. zip is always in the chain, so it is never listed.
 PROFILES: dict[str, frozenset[str]] = {
     "all": frozenset(CANONICAL_ORDER),
-    # What most people meet: tarballs, plus 7-Zip and RAR downloads.
-    "common": frozenset({"gz", "xz", "tar", "zst", "7z", "rar"}),
-    # Linux packaging and distro tooling.
-    "unix": frozenset({"gz", "xz", "tar", "zst", "lz4", "lzo", "br", "cpio", "ar", "deb"}),
+    # What most people meet: tarballs, 7-Zip and RAR downloads, and PDFs.
+    "common": frozenset({"gz", "xz", "tar", "zst", "7z", "rar", "pdf"}),
+    # Linux packaging, distro tooling and filesystem images.
+    "unix": frozenset({"gz", "xz", "tar", "zst", "lz4", "lzo", "br", "cpio", "ar", "deb", "ext2", "squashfs"}),
     # The BBS and shareware era, and the floppy disk. ar (1971) gives ARC a short enough name to wrap.
     "retro": frozenset({"lha", "arj", "zoo", "arc", "cab", "fat", "ar"}),
 }

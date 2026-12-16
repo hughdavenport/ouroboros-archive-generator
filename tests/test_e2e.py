@@ -72,14 +72,14 @@ def test_every_method_has_a_disable_flag(name: str, tmp_path: Path) -> None:
 def test_profile_limits_the_chain_to_its_methods(tmp_path: Path) -> None:
     out, stdout = _cli(tmp_path, "--profile", "common", "--seed", "4", "--all-layers")
     exts = {p.name.rsplit(".", 1)[-1] for p in out.iterdir()}
-    assert exts == {"zip", "gz", "xz", "tar", "zst", "7z", "rar"}
+    assert exts == {"zip", "gz", "xz", "tar", "zst", "7z", "rar", "pdf"}
     assert "profile common" in stdout
 
 
 def test_disable_flags_apply_on_top_of_a_profile(tmp_path: Path) -> None:
     out, _ = _cli(tmp_path, "--profile", "common", "--disable-rar", "--all-layers")
     exts = {p.name.rsplit(".", 1)[-1] for p in out.iterdir()}
-    assert exts == {"zip", "gz", "xz", "tar", "zst", "7z"}
+    assert exts == {"zip", "gz", "xz", "tar", "zst", "7z", "pdf"}
 
 
 def test_unknown_profile_is_rejected(tmp_path: Path) -> None:
@@ -92,4 +92,4 @@ def test_unknown_profile_is_rejected(tmp_path: Path) -> None:
 def test_help_lists_profiles_with_their_methods() -> None:
     argv = [sys.executable, "-m", "ouroboros_archive_generator", "--help"]
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
-    assert "common: 7z, gz, rar, tar, xz, zst" in " ".join(proc.stdout.split())
+    assert "common: 7z, gz, pdf, rar, tar, xz, zst" in " ".join(proc.stdout.split())

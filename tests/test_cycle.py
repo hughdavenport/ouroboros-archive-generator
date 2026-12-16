@@ -1,12 +1,14 @@
 """Integration: build cycles in-process, then walk them with the real extractors."""
 
 import io
+import struct
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from ouroboros_archive_generator.cycle import build
+from ouroboros_archive_generator.formats import DOS_DATE, DOS_TIME
 from ouroboros_archive_generator.methods import CANONICAL_ORDER, chain_names, choose_order
 from tests.extractors import walk
 
@@ -60,3 +62,20 @@ def test_build_rejects_unknown_method() -> None:
 def test_builds_when_a_block_boundary_would_cut_the_zip(seed: int) -> None:
     cycle = build(choose_order(seed=seed))
     assert len(cycle.files) == len(choose_order(seed=seed)) + 1
+
+
+# CRC-16/ARC's polynomial has x + 1 as a factor, so the parity of ARC's CRC is the parity of the
+# data it covers. Every byte at or inside the arc layer shows up there twice (itself, and as a
+# literal in the quine), so when no layer outside arc has a checksum, that parity is fixed, and
+# wrong for about half those orders. These two orders need ARC's timestamp to take up the bit.
+@pytest.mark.parametrize("seed", [10, 28])
+def test_builds_when_arc_crc_parity_is_fixed(seed: int) -> None:
+    cycle = build(choose_order(seed=seed))
+    assert len(cycle.files) == len(choose_order(seed=seed)) + 1
+    arc = dict(cycle.files)["ouroboros.arc"]
+    assert arc[21:23] == struct.pack("<H", DOS_TIME + 1)  # two seconds past midnight
+
+
+def test_arc_timestamp_stays_at_midnight_when_parity_allows() -> None:
+    arc = dict(build(["gz", "arc", "7z"]).files)["ouroboros.arc"]
+    assert arc[19:23] == struct.pack("<HH", DOS_DATE, DOS_TIME)
