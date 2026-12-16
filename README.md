@@ -130,8 +130,11 @@ Ubuntu package.
 
 A few of these need more than the obvious command:
 
-- **zip:** use `-d`. In a chain where ouroboros.zip's member is itself called `ouroboros.zip`,
-  extracting in place would overwrite the archive you're reading.
+- **zip:** normally, plain `unzip ouroboros.zip` is fine: the member is the next layer, such as
+  `ouroboros.arc.gz`. The exception is a run with every method disabled. Then the zip contains
+  itself, as a member called `ouroboros.zip`, and extracting it in place would overwrite the
+  archive while unzip is reading it. `-d unzipped` avoids that, so the table and `ouroboros-walk`
+  always use it.
 - **xz, zstd and lz4:** these print only the input name, even with `-v`, so the commands name the
   output instead. If you give lz4 no output name it writes to stdout whenever stdout isn't a
   terminal, such as in a script; `-m` makes it derive the name from the input instead.
